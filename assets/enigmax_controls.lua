@@ -96,9 +96,11 @@ local function cancel_click()
 end
 local startup_choice=false
 local function choosing() return startup_choice end
+local function disc_menu() return mp.get_property_bool('disc-menu-active',false) and mp.get_property('user-data/enigmax-disc-session')=='yes' end
 local function screen_click()
     cancel_click()
     if popup_open then return end
+    if disc_menu() then mp.commandv('discnav','mouse-click');return end
     if choosing() then
         local x,y=mp.get_mouse_pos()
         mp.commandv('script-message-to',target,'startup-click',tostring(math.floor(x or -1)),tostring(math.floor(y or -1)))
@@ -228,9 +230,10 @@ end)
 timer:kill()
 mp.set_key_bindings({
     {'mbtn_left',screen_click},
-    {'mbtn_left_dbl',function() cancel_click();mp.commandv('cycle','fullscreen') end},
+    {'mbtn_left_dbl',function() cancel_click();if not disc_menu() then mp.commandv('cycle','fullscreen') end end},
     {'mouse_move',function()
         cursor_draw(true)
+        if disc_menu() then mp.commandv('discnav','mouse-move') end
         if not mouse_suppressed or over_controls() or dragging then show() end
         if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end
     end},
@@ -239,6 +242,18 @@ mp.set_key_bindings({
     {'wheel_down',function() input('wheeldown') end},
 },'enigmax_show','force')
 mp.enable_key_bindings('enigmax_show','allow-vo-dragging+allow-hide-cursor')
+local disc_keys={}
+for _,pair in ipairs({{'LEFT','left'},{'RIGHT','right'},{'UP','up'},{'DOWN','down'},{'ENTER','select'},{'ESC','prev'}}) do
+    local nav=pair[2]
+    disc_keys[#disc_keys+1]={pair[1],function()mp.commandv('discnav',nav)end}
+end
+mp.set_key_bindings(disc_keys,'enigmax_disc','force')
+mp.disable_key_bindings('enigmax_disc')
+local function update_disc_bindings()
+    if disc_menu() then mp.enable_key_bindings('enigmax_disc') else mp.disable_key_bindings('enigmax_disc') end
+end
+mp.observe_property('disc-menu-active','bool',update_disc_bindings)
+mp.observe_property('user-data/enigmax-disc-session','native',update_disc_bindings)
 local function control_move()
     cursor_draw(true);if not mouse_suppressed or over_controls() or dragging then show() end
     if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end

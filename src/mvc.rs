@@ -134,6 +134,7 @@ type Size = unsafe extern "C" fn(*mut c_void) -> i64;
 type Close = unsafe extern "C" fn(*mut c_void);
 type Error = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 struct Api {
+    runtime: std::path::PathBuf,
     _library: Library,
     cancel_create: unsafe extern "C" fn() -> *mut c_void,
     cancel_set: Close,
@@ -165,6 +166,7 @@ impl Api {
                 return Err("Puente MVC incompatible: reinstala el paquete completo".into());
             }
             Ok(Arc::new(Self {
+                runtime: path.parent().ok_or("Ruta del motor inválida")?.into(),
                 cancel_create: std::mem::transmute::<
                     *mut c_void,
                     unsafe extern "C" fn() -> *mut c_void,
@@ -328,6 +330,8 @@ impl Drop for Cancellation {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Menu,
+    MenuRuntime,
     Titles,
     Mvc,
     Disc,
@@ -337,6 +341,7 @@ pub struct Prepared {
     engine: Engine,
 }
 pub enum Completion {
+    Menu(crate::disc_menu::Info),
     Titles(Vec<Title>),
     Stream(Prepared),
 }
@@ -483,7 +488,12 @@ impl Loader {
                         }
                         slot.job.take().unwrap()
                     };
-                    let result = if job.kind == Kind::Titles {
+                    let result = if job.kind == Kind::MenuRuntime {
+                        crate::disc_menu::inspect_navigation(&engine.runtime, &job.path)
+                            .map(Completion::Menu)
+                    } else if job.kind == Kind::Menu {
+                        crate::disc_menu::inspect(&engine.runtime, &job.path).map(Completion::Menu)
+                    } else if job.kind == Kind::Titles {
                         titles(engine.clone(), &job.path, Some(&job.stop)).map(Completion::Titles)
                     } else {
                         prepare(

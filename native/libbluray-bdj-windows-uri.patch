@@ -1,0 +1,11 @@
+--- a/src/libbluray/bdj/java/org/videolan/BDJClassLoader.java
++++ b/src/libbluray/bdj/java/org/videolan/BDJClassLoader.java
+@@ -109,7 +109,7 @@
+         String url = protocol + cachePath + dir;
+ 
+         try {
+-            return new URL(url);
++            return new File(cachePath + dir).toURI().toURL();
+         } catch (MalformedURLException e) {
+             System.err.println("" + e + "\n" + Logger.dumpStack(e));
+             return null;

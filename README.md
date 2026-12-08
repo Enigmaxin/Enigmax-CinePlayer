@@ -1,4 +1,46 @@
-# Enigmax CinePlayer 1.0.7 — Windows 11 x64
+# Enigmax CinePlayer 1.0.8 — Windows 11 x64
+
+## Menús Blu-ray y UHD de 1.0.8
+
+Al abrir una ISO o carpeta Blu-ray 2D/UHD previamente desprotegida con menú,
+se pregunta siempre si abrir el menú original o reproducir la película directamente.
+Sin menú se mantiene la reproducción directa. Los discos 3D conservan la ruta MVC
+directa y su selector de visualización; no se ofrecen menús Blu-ray 3D.
+
+Se puede arrastrar la carpeta raíz, su carpeta BDMV o abrir BDMV/index.bdmv.
+En una sesión con menús, «Navegación Blu-ray» ofrece menú principal (Ctrl+M),
+menú emergente (Ctrl+P) y reproducción directa. Las flechas, Intro y los clics
+navegan por el menú del disco cuando está visible; el clic no pausa el menú.
+
+Java 17 privado y las clases BD-J se incluyen en el paquete. No se instala Java
+en Windows ni se necesita para los archivos normales. La sesión de navegación
+usa un proceso del propio reproductor: al cambiar a otro archivo termina esa
+sesión y se abre una instancia limpia para liberar también la máquina Java.
+Los datos persistentes de los discos residen en config/bdj. El disco original
+se abre en lectura. No se incorporan componentes de descifrado ni BD-Live como
+función verificada. La compatibilidad con aplicaciones BD-J particulares,
+contenido secundario y funciones interactivas especiales requiere comprobar
+cada disco; no se garantiza la compatibilidad universal.
+
+**Actualización desde versiones anteriores:** extrae manualmente este ZIP
+completo junto con tu carpeta config conservada. Los actualizadores antiguos
+rechazan las nuevas rutas Java y el mayor número de archivos; 1.0.8 amplía
+esa validación para futuras actualizaciones. No copies únicamente el EXE.
+
+### Cómo actualizar desde 1.0.7 o anteriores
+
+1. Cierra CinePlayer.
+2. Descarga el **ZIP portátil completo** de 1.0.8 desde la release oficial.
+3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
+   los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.0.8**.
+
+El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
+extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
+Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
+paquete ampliado para las siguientes versiones.
+
+Los resultados y límites se documentan en VERIFICACION_1.0.8.md.
 
 ## Cambios de la versión 1.0.7
 

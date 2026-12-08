@@ -1,4 +1,4 @@
-# Compilar Enigmax CinePlayer 0.2.21
+# Compilar Enigmax CinePlayer 1.0.8
 
 El repositorio contiene el programa y puente MVC/UDF. Los dos ZIP adicionales de FUENTES.md contienen las instantáneas y dependencias del motor, sus recetas y las fuentes Cargo. No contienen películas ni ajustes personales.
 
@@ -15,6 +15,14 @@ Rust GNU, GCC/make/windres y Windows 11. build.ps1 verifica formato, Clippy y pr
 Las cabeceras e import libraries de native/vendor/ffmpeg corresponden al FFmpeg compartido fijado. Si se cambia esa revisión, actualizar también el SDK desde prefix/include y prefix/lib antes de compilar el puente. build.ps1 recompila el puente, pero no reconstruye automáticamente el motor.
 
 fuentes/cargo-vendor permite usar Cargo sin descargar crates. Por ejemplo, pasar --offline y las opciones --config 'source.crates-io.replace-with="vendored-sources"' y --config 'source.vendored-sources.directory="C:/fuentes/cargo-vendor"'. Incluye los cuatro proyectos Cargo y sus dependencias, también de otros destinos. fuentes/rust-upstreams conserva las instantáneas/archivos de bloqueo de librsvg, libdovi y rav1e; librsvg incorpora la preparación windows-sys 0.61.2 -> 0.60.2 indicada por su PKGBUILD.
+
+## Menús BD-J de 1.0.8
+
+El JRE portátil procede de la distribución oficial Temurin 17.0.21.1+2 para Windows x64. Extraer su contenido en runtime/java, conservando legal/, release y NOTICE. No usar Java 24 o posterior: esta integración de libbluray necesita el administrador de seguridad de las versiones anteriores.
+
+Los dos JAR se construyen desde libbluray-1.5.0.tar.xz (SHA-256 f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2), incluido en el paquete fuente MSYS2. Extraerlo en work/build/bdj-source/libbluray-1.5.0. Preparar un JDK 17 en work/tools/jdk17 y Apache Ant 1.10.18 en work/tools/apache-ant-1.10.18. Ejecutar ./build-bdj.ps1 antes de empaquetar. El script aplica una corrección localizada a la construcción de URI de BDJClassLoader y compila con los destinos Java 7 indicados por el proyecto original. No modifica la DLL de libbluray.
+
+La prueba especial disc_menu::tests::native_navigation_keeps_disc_vm_in_charge_of_tracks_and_resume requiere ENIGMAX_TEST_MENU_DISC, JAVA_HOME, LIBBLURAY_CP, LIBBLURAY_PERSISTENT_ROOT y LIBBLURAY_CACHE_ROOT apuntando a una ISO/carpeta autorizada y a un entorno privado. Ejecutarla aisladamente con --ignored --test-threads=1. Las muestras comerciales no se distribuyen. No implica compatibilidad universal con todas las aplicaciones BD-J ni con contenidos cifrados o menús 3D.
 
 ## Otros sistemas
 

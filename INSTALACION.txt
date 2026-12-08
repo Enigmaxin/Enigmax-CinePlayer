@@ -1,8 +1,28 @@
-ENIGMAX CINEPLAYER 1.0.2 — PORTÁTIL PARA WINDOWS 11 X64
+ENIGMAX CINEPLAYER 1.0.8 — PORTÁTIL PARA WINDOWS 11 X64
+
+ACTUALIZACIÓN DESDE 1.0.7 O ANTERIORES: MANUAL, UNA SOLA VEZ
+
+El actualizador de esas versiones no puede instalar este paquete ampliado.
+1. Cierra CinePlayer antes de sustituir sus archivos.
+2. Descarga el ZIP portátil completo de 1.0.8 desde la release oficial.
+3. Extrae TODO el ZIP directamente sobre la carpeta actual del reproductor.
+4. Acepta reemplazar los archivos del programa. No borres la carpeta actual
+   ni su subcarpeta config: contiene los ajustes y el historial.
+5. Abre EnigmaxCinePlayer.exe y comprueba que muestra la versión 1.0.8.
+
+El ZIP no contiene config, por lo que la extracción conserva tus datos.
+No basta con copiar el EXE: hacen falta las bibliotecas y el Java privado
+incluidos. No necesitas instalar Java en Windows ni usar un instalador.
+El actualizador de 1.0.8 admite la nueva estructura para futuras versiones.
+
+PRIMER USO
 
 Descomprime el ZIP completo en una carpeta donde tengas permisos de escritura.
 Ejecuta EnigmaxCinePlayer.exe. Conserva junto a él libmpv-2.dll y las carpetas
 runtime, assets y licencias. No requiere instalar Rust ni FFmpeg.
+El paquete incluye Java privado para menús BD-J. No lo instala en Windows.
+Para actualizar desde 1.0.7 o anterior extrae manualmente TODO el ZIP,
+conservando config/. Los actualizadores antiguos no admiten el nuevo entorno.
 
 No hay instalador, servicios ni cambios automáticos en el registro. Para abrir
 MKV, MP4 o ISO por doble clic, usa Abrir con > Elegir otra aplicación de Windows

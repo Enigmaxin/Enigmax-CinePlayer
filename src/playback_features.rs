@@ -877,7 +877,7 @@ pub fn screen_and_tracks(m: &Mpv, s: &mut State, loaded: bool) -> Result<(), Str
             crate::player::apply(m, s)?;
         }
     }
-    if loaded {
+    if loaded && !s.disc.native {
         // Apply only once per user file; internal MVC reloads and remembered
         // per-file choices take precedence over the global language policy.
         let key = format!("{}:{}", s.source, s.title);

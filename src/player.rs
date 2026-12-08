@@ -32,6 +32,7 @@ struct Opening {
     history_asked: bool,
 }
 pub struct State {
+    pub disc: crate::disc_menu::Session,
     pub features: crate::playback_features::Features,
     window_restore: Option<(windows::WindowPlacement, std::time::Instant)>,
     loader: Option<mvc::Loader>,
@@ -157,6 +158,7 @@ impl State {
             return Ok(());
         };
         let own_transport = path == format!("cine-mvc://{}", self.generation)
+            || (self.disc.native && path == "bd://menu")
             || path == format!("cine-disc://{}", self.generation)
             || (!self.titles.is_empty() && path == format!("bd://mpls/{:05}", self.title));
         let own_file = Path::new(&path)
@@ -252,6 +254,7 @@ impl State {
         features.restore_visual(&mut prefs);
         Self {
             features,
+            disc: Default::default(),
             loader: None,
             opening: None,
             prepared_titles: None,
@@ -317,6 +320,8 @@ impl State {
         self.dir.join(format!("config/media-{hash:016x}.ini"))
     }
     pub fn new_open(&mut self) {
+        self.disc.decision = None;
+        self.disc.inspected = None;
         self.parallax = 0.0;
         self.parallax_ready = false;
         self.flush_history();
@@ -345,6 +350,9 @@ impl State {
         self.track_choice.is_some()
     }
     pub fn input_layout(&self, m: &Mpv) -> Layout {
+        if self.disc.native {
+            return Layout::Mono;
+        }
         if self.raw.is_some() {
             return Layout::Mvc;
         }
@@ -446,7 +454,7 @@ fn wants_mvc(m: &Mpv, s: &State) -> bool {
             })
 }
 pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<(), String> {
-    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let absolute = crate::disc_menu::source(&std::path::absolute(path).map_err(|e| e.to_string())?);
     if !absolute.exists() {
         return Err(format!("No existe: {}", absolute.display()));
     }
@@ -456,7 +464,38 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
         || absolute
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("iso"));
-    let titles = if same_source {
+    if s.disc.worker
+        && (!disc
+            || (!s.source.is_empty()
+                && (!same_source || title.is_some() || s.disc.decision.is_none())))
+    {
+        return crate::disc_menu::launch(m, s, &path, crate::disc_menu::Destination::File);
+    }
+    if s.disc.worker && !s.disc.validated {
+        s.disc.requested = Some(path.clone());
+        begin_loading(m, s, mvc::Kind::MenuRuntime, &path, None)?;
+        return Ok(());
+    }
+    if disc
+        && !s.disc.worker
+        && s.automatic
+        && title.is_none()
+        && s.disc.decision.as_deref() != Some(&path)
+    {
+        if let Some((_, info)) = s.disc.inspected.take().filter(|(p, _)| p == &path) {
+            if crate::disc_menu::choose(m, s, &path, info)? {
+                return Ok(());
+            }
+        } else {
+            begin_loading(m, s, mvc::Kind::Menu, &path, None)?;
+            return Ok(());
+        }
+    }
+    let native_menu = disc && s.disc.worker;
+    s.disc.native = native_menu;
+    let titles = if native_menu {
+        Vec::new()
+    } else if same_source {
         s.titles.clone()
     } else if disc {
         if s.prepared_titles.as_ref().is_some_and(|(p, _)| p == &path) {
@@ -478,7 +517,9 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
                 .get_tracks(&k)
         })
     };
-    let selected = if disc {
+    let selected = if native_menu {
+        -1
+    } else if disc {
         title
             .or_else(|| (same_source && s.title >= 0).then_some(s.title))
             .or_else(|| saved.as_ref().map(|t| t.title).filter(|t| *t >= 0))
@@ -493,7 +534,9 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
     } else {
         -1
     };
-    let use_mvc = if same_source && (!disc || selected == s.title) {
+    let use_mvc = if native_menu {
+        false
+    } else if same_source && (!disc || selected == s.title) {
         wants_mvc(m, s)
     } else if s.automatic {
         false
@@ -552,7 +595,10 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
         s.display_title = cineplayer_core::media::title(&path, "");
         s.title = -1;
     }
-    if s.history_key.is_none() && s.automatic {
+    if disc {
+        s.disc.decision = Some(path.clone());
+    }
+    if s.history_key.is_none() && s.automatic && !native_menu {
         s.history_key = cineplayer_core::history::History::identity(&absolute);
     }
     if !same_source {
@@ -572,7 +618,11 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
             })
             .unwrap_or_default();
     }
-    s.tracks_restore = s.track_choice.is_some();
+    s.tracks_restore = !native_menu && s.track_choice.is_some();
+    if native_menu {
+        s.track_choice = None;
+        s.external_subs.clear();
+    }
     if disc {
         s.title = selected;
     }
@@ -646,7 +696,11 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
         s.raw = Some(info);
     } else {
         let uri = if disc {
-            format!("bd://mpls/{:05}", s.title)
+            if native_menu {
+                "bd://menu".into()
+            } else {
+                format!("bd://mpls/{:05}", s.title)
+            }
         } else {
             path
         };
@@ -751,6 +805,21 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
         }
         let rollback = s.loading_rollback.take();
         let result = match result {
+            Ok(mvc::Completion::Menu(info)) => {
+                if s.disc.worker {
+                    if info.java && !info.java_ready {
+                        Err("No se pudo cargar el entorno privado de menús BD-J".into())
+                    } else if !info.menu || info.stereo {
+                        Err("Este disco no admite navegación 2D".into())
+                    } else {
+                        s.disc.validated = true;
+                        load(m, s, &task.path, task.title)
+                    }
+                } else {
+                    s.disc.inspected = Some((task.path.clone(), info));
+                    load(m, s, &task.path, task.title)
+                }
+            }
             Ok(mvc::Completion::Titles(titles)) => {
                 s.prepared_titles = Some((task.path.clone(), titles));
                 load(m, s, &task.path, task.title)
@@ -849,6 +918,9 @@ fn reload_transport(m: &Mpv, s: &mut State) -> Result<(), String> {
     Ok(())
 }
 pub fn poll_detection(m: &Mpv, s: &mut State) -> Result<(), String> {
+    if s.disc.native {
+        return Ok(());
+    }
     if let Some(probe) = &mut s.detection {
         s.detection_dirty |= probe.poll();
     }
@@ -1276,6 +1348,11 @@ fn layout_menu(s: &State) -> Result<windows::Menu, String> {
     Ok(menu)
 }
 pub fn stereo_menu(m: &Mpv, s: &State) -> Result<windows::Menu, String> {
+    if s.disc.native {
+        let menu = windows::Menu::new()?;
+        menu.label("Blu-ray · 2D")?;
+        return Ok(menu);
+    }
     let root = windows::Menu::new()?;
     let detected = s.input_layout(m);
     let state = if s.source.is_empty() {
@@ -1703,7 +1780,8 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
 
 /// Ask once per user opening; decoder/transport reloads keep the choice.
 pub fn ask_view(m: &Mpv, s: &mut State) -> Result<(), String> {
-    if !s.automatic
+    if s.disc.native
+        || !s.automatic
         || s.view_choice_made
         || s.startup_choice
         || s.pending_load
@@ -2135,7 +2213,8 @@ impl State {
         Ok(())
     }
     pub fn checkpoint(&mut self, seconds: &str, duration: &str) {
-        if !self.automatic
+        if self.disc.native
+            || !self.automatic
             || self.pending_load
             || self.startup_choice
             || self.startup_play
@@ -2286,7 +2365,8 @@ impl State {
         Ok(())
     }
     pub fn capture_tracks(&mut self, m: &Mpv) {
-        if !self.automatic
+        if self.disc.native
+            || !self.automatic
             || self.pending_load
             || self.tracks_restore
             || self.history_key.is_none()
@@ -2362,7 +2442,12 @@ impl State {
     }
 }
 pub fn ask_resume(m: &Mpv, s: &mut State) -> Result<(), String> {
-    if !s.automatic || s.history_asked || s.pending_load || m.get("video-params/w").is_none() {
+    if s.disc.native
+        || !s.automatic
+        || s.history_asked
+        || s.pending_load
+        || m.get("video-params/w").is_none()
+    {
         return Ok(());
     }
     s.history_asked = true;
@@ -2415,7 +2500,7 @@ pub fn ask_resume(m: &Mpv, s: &mut State) -> Result<(), String> {
 
 /// Retry once only; never decrypt, never silently substitute a different title.
 pub fn fallback_disc(m: &Mpv, s: &mut State) -> Result<bool, String> {
-    if s.disc_direct || s.raw.is_some() || s.titles.is_empty() {
+    if s.disc.native || s.disc_direct || s.raw.is_some() || s.titles.is_empty() {
         return Ok(false);
     }
     if s.automatic {

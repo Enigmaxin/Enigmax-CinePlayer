@@ -4,6 +4,7 @@ mod audio_audit;
 mod cinema_dialog;
 mod controls;
 mod detection;
+mod disc_menu;
 mod display;
 mod i18n;
 mod mpv;
@@ -425,6 +426,7 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
     let root = windows::Menu::new()?;
     root.item(1, "Abrir vídeo…\tCtrl+O", false)?;
     root.item(2, "Añadir subtítulos…\tCtrl+S", false)?;
+    disc_menu::add_menu(&root, s)?;
     root.separator();
     player::menu(&root, m, s, !remaining)?;
     let ar = windows::Menu::new()?;
@@ -710,6 +712,7 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             return Ok(());
         }
         Action::Id(id) => match id {
+            7403..=7405 => return disc_menu::navigate(m, s, id),
             1140..=1152 | 7100..=7107 | 7120..=7125 | 7140..=7142 => {
                 if playback_features::edit_subtitle_aspect(m, s, id)? {
                     return choose_track(m, s, true);
@@ -823,7 +826,15 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let disc_session = args.first().is_some_and(|a| a == "--disc-menu-session");
+    let disc_direct = args.first().is_some_and(|a| a == "--disc-direct-session");
+    if disc_session || disc_direct {
+        args.remove(0);
+        if args.len() != 1 {
+            return Err("Sesión de disco inválida".into());
+        }
+    }
     let probe = args.first().is_some_and(|v| v == "--probe");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("Ruta de aplicación desconocida")?;
@@ -833,8 +844,20 @@ fn run() -> Result<(), String> {
     // Declared before m so its HICONs outlive the mpv window on every exit path.
     let mut branding = windows::Branding::new()?;
     let mut controls = controls::Controls::default();
+    let _disc_dependencies = if disc_session {
+        disc_menu::native_dependencies(dir)?
+    } else {
+        Vec::new()
+    };
     let mut m = Mpv::new(&dir.join("libmpv-2.dll"))?;
     configure(&m, probe, dir)?;
+    if disc_session {
+        disc_menu::runtime_ready(dir)?;
+        m.option("disc-menu", "yes")?;
+    }
+    if let Ok(value) = std::env::var("ENIGMAX_DISC_FULLSCREEN") {
+        m.option("fullscreen", if value == "yes" { "yes" } else { "no" })?;
+    }
     m.init()?;
     for (i, p) in [
         "sid",
@@ -858,6 +881,12 @@ fn run() -> Result<(), String> {
         &dir.join("runtime/cine_mvc.dll"),
     )))?;
     bind(&m)?;
+    if disc_session {
+        m.set("user-data/enigmax-disc-session", "yes")?;
+        for (key, nav) in [("Ctrl+m", "menu"), ("Ctrl+p", "popup")] {
+            m.command(&["keybind", key, &format!("discnav {nav}")])?;
+        }
+    }
     let startup_probe = if probe {
         std::env::var_os("ENIGMAX_PROBE_STARTUP_CONFIG").map(PathBuf::from)
     } else {
@@ -872,6 +901,22 @@ fn run() -> Result<(), String> {
         updater::start(m.shutdown_signal());
     }
     let mut output = None;
+    state.disc.worker = disc_session;
+    if disc_direct {
+        state.disc.decision = Some(
+            std::path::absolute(&args[0])
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("Ruta Unicode inválida")?
+                .to_owned(),
+        );
+    }
+    if disc_session {
+        state.prefs.layout = Layout::Mono;
+        state.prefs.output = Output::Original;
+        state.prefs.delivery = cineplayer_core::stereo::Delivery::Native;
+        state.prefs.aspect = None;
+    }
     let file = if probe {
         if args.len() != 4 {
             return Err(
@@ -965,7 +1010,7 @@ fn run() -> Result<(), String> {
         state.begin_startup(&m)?;
     } else if let Some(file) = file {
         let path = std::path::absolute(file).map_err(|e| e.to_string())?;
-        if !path.is_file() {
+        if !path.is_file() && !path.is_dir() {
             return Err(format!("No existe el archivo: {}", path.display()));
         }
         let path = path.to_str().ok_or("Ruta Unicode inválida")?;
@@ -1359,7 +1404,10 @@ fn run() -> Result<(), String> {
                     }
                 }),
                 "toggle-pause" => {
-                    if !state.pending_load && m.get("idle-active").as_deref() == Some("no") {
+                    if !disc_menu::menu_active(&m)
+                        && !state.pending_load
+                        && m.get("idle-active").as_deref() == Some("no")
+                    {
                         m.command_async(&["cycle", "pause"], 1)
                     } else {
                         Ok(())
@@ -1420,6 +1468,9 @@ fn run() -> Result<(), String> {
                 return Err(error);
             }
             runtime_error(&m, dir, "Preparación del vídeo", &error);
+        }
+        if state.closing {
+            break;
         }
         if id == 8 || id == 17 || subs_changed || (id == 22 && reply.0 == 103) {
             if !state.pending_load {

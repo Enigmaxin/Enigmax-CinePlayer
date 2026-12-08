@@ -408,3 +408,13 @@ No se pudo completar la operación. Consulta el registro de reproducción.	Could
 No se pudo iniciar CinePlayer.	CinePlayer could not start.	Não foi possível iniciar o CinePlayer.	Impossible de démarrer CinePlayer.	CinePlayer konnte nicht gestartet werden.	Impossibile avviare CinePlayer.
 No se pudo iniciar CinePlayer. Consulta el registro de inicio.	CinePlayer could not start. See the startup log.	Não foi possível iniciar o CinePlayer. Consulte o registro de inicialização.	Impossible de démarrer CinePlayer. Consultez le journal de démarrage.	CinePlayer konnte nicht gestartet werden. Details stehen im Startprotokoll.	Impossibile avviare CinePlayer. Consulta il registro di avvio.
 Convierte la fuente 3D a SBS anamórfico	Converts the 3D source to anamorphic SBS	Converte a fonte 3D em SBS anamórfico	Convertit la source 3D en SBS anamorphique	Wandelt die 3D-Quelle in anamorphes SBS um	Converte la sorgente 3D in SBS anamorfico
+¿Cómo quieres abrir el disco?	How would you like to open this disc?	Como deseja abrir este disco?	Comment souhaitez-vous ouvrir ce disque ?	Wie möchten Sie diese Disc öffnen?	Come vuoi aprire questo disco?
+Abrir menú original	Open original menu	Abrir menu original	Ouvrir le menu d’origine	Originalmenü öffnen	Apri il menu originale
+Reproducir película directamente	Play movie directly	Reproduzir o filme diretamente	Lire directement le film	Film direkt wiedergeben	Riproduci direttamente il film
+Menú BD-J	BD-J menu	Menu BD-J	Menu BD-J	BD-J-Menü	Menu BD-J
+Menú Blu-ray	Blu-ray menu	Menu Blu-ray	Menu Blu-ray	Blu-ray-Menü	Menu Blu-ray
+Menú principal del disco	Disc top menu	Menu principal do disco	Menu principal du disque	Disc-Hauptmenü	Menu principale del disco
+Menú emergente del disco	Disc pop-up menu	Menu pop-up do disco	Menu contextuel du disque	Disc-Pop-up-Menü	Menu a comparsa del disco
+Navegación Blu-ray	Blu-ray navigation	Navegação Blu-ray	Navigation Blu-ray	Blu-ray-Navigation	Navigazione Blu-ray
+Este disco no admite navegación 2D	This disc does not support 2D navigation	Este disco não suporta navegação 2D	Ce disque ne prend pas en charge la navigation 2D	Diese Disc unterstützt keine 2D-Navigation	Questo disco non supporta la navigazione 2D
+No se pudo cargar el entorno privado de menús BD-J	Could not load the private BD-J menu runtime	Não foi possível carregar o ambiente privado de menus BD-J	Impossible de charger l’environnement privé des menus BD-J	Die private BD-J-Laufzeitumgebung konnte nicht geladen werden	Impossibile caricare l’ambiente privato per i menu BD-J

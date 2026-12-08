@@ -1,0 +1,21 @@
+BD-J runtime for Enigmax CinePlayer 1.0.8
+
+Eclipse Temurin 17.0.21.1+2, Windows x64 HotSpot JRE.
+Unmodified official binary distribution; no global installation.
+https://github.com/adoptium/temurin17-binaries/releases/tag/jdk-17.0.21.1%2B2
+Binary archive SHA-256: 739d8f2fd286dc2736d55cc8c9260980baefd275ad48cda242335bb0f08e0795
+OpenJDK source archive SHA-256: 8f1f079f28e006318c4f79f0736dbc1300cb4a07f8b7e3ff4d8efc3ef914ea73
+The complete original legal/ tree, NOTICE and release file remain in runtime/java.
+See those files for GPLv2, Classpath Exception and third-party notices,
+including bundled Microsoft redistributables. Java sources are supplied in
+Enigmax-CinePlayer-Java-Sources-1.0.8.zip (dependency-sources/java/).
+
+libbluray BD-J classes 1.5.0, LGPL 2.1 or later; ASM BSD notices attached.
+Original source archive SHA-256: f676408e91a5d321abf8b8d4dfdae36205c297dab5c54c3ec519639025f474a2
+Source archive is included in the MSYS2 libbluray source package.
+Built with JDK 17.0.21.1+2 and Apache Ant 1.10.18.
+The localized file-URI correction in BDJClassLoader is applied by build-bdj.ps1.
+No changes to native libbluray, FFmpeg or libmpv binaries in this delivery.
+
+b4f3b72bce307463adf993c44344064e71fb1b3faf04c4591836eb05ae12df2a  runtime/bdj/libbluray-awt-j2se-1.5.0.jar
+14c26429a5d8d5bd81316d4bf92551e60ed328542612568009d8b94bd3cd0446  runtime/bdj/libbluray-j2se-1.5.0.jar

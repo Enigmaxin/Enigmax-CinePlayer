@@ -1,4 +1,9 @@
-# Actualizaciones portátiles de Enigmax CinePlayer 1.0.1
+# Actualizaciones portátiles de Enigmax CinePlayer 1.0.8
+
+La primera actualización a 1.0.8 requiere extraer manualmente su ZIP completo:
+el validador de las versiones anteriores no admite runtime/java, los JAR BD-J
+ni más de 256 archivos. Desde 1.0.8 se admiten esas rutas con validación de
+hashes y hasta 512 archivos, conservando el resto de límites y la recuperación.
 
 Al arrancar y desde Acerca de > Buscar actualizaciones, un hilo secundario consulta un manifiesto público alojado como asset de GitHub Releases, sin consumir la cuota de la API REST. La reproducción no espera a la red. APP_VERSION procede de Cargo.toml. Los modos --probe no consultan actualizaciones. Una exclusión entre procesos evita consultas simultáneas.
 
@@ -9,7 +14,7 @@ Se utiliza SemVer: se ignoran versiones anteriores, iguales, preliminares y borr
 
 Tras la aceptación se descarga el ZIP en una carpeta propia de TEMP. Windows PowerShell 5.1, .NET y Windows Forms, incluidos en Windows 11, ejecutan el auxiliar incrustado. No hay servicios residentes ni bibliotecas extraídas para la reproducción. El reproductor carga sus DLL desde su carpeta permanente. El auxiliar usa TLS y validación normal de certificados; acepta solo HTTPS y hosts previstos de GitHub, con un máximo de cinco redirecciones. La ventana atiende Cancelar mientras espera conexión o datos, con límites de conexión y lectura. La verificación y extracción pueden ocupar brevemente esa ventana.
 
-Antes de cerrar se verifica el tamaño y SHA-256 del ZIP, su manifiesto package.manifest.json, los hashes y tamaños de todos sus archivos y la versión y arquitectura PE del EXE. Se rechazan rutas arbitrarias, duplicados sin distinguir mayúsculas, enlaces, uniones NTFS, archivos de configuración y expansiones mayores de 1 GiB. Hay un máximo de 256 archivos de contenido. El ZIP tiene sus archivos directamente en la raíz; no contiene una carpeta contenedora ni entradas de directorios.
+Antes de cerrar se verifica el tamaño y SHA-256 del ZIP, su manifiesto package.manifest.json, los hashes y tamaños de todos sus archivos y la versión y arquitectura PE del EXE. Se rechazan rutas arbitrarias, duplicados sin distinguir mayúsculas, enlaces, uniones NTFS, archivos de configuración y expansiones mayores de 1 GiB. Hay un máximo de 512 archivos de contenido. El ZIP tiene sus archivos directamente en la raíz; no contiene una carpeta contenedora ni entradas de directorios.
 
 La preparación se hace en una carpeta .enigmax-update-<GUID> dentro de la carpeta de la aplicación, en el mismo volumen. Debe haber permisos y espacio para el paquete nuevo y la recuperación temporal. Un bloqueo exclusivo impide dos sustituciones simultáneas. El auxiliar captura un handle del proceso antes de descargar y comprueba su identidad. Tras validar, señala ready; la aplicación termina y el auxiliar espera a que el proceso desaparezca, hasta 60 segundos. Vuelve a validar y sustituye el EXE y sus bibliotecas como conjunto. Retira únicamente archivos antiguos registrados en el manifiesto anterior y reinicia sin abrir la última película.
 

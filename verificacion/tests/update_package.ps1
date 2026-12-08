@@ -19,10 +19,10 @@ function Write-Zip([string]$Path,$Entries) {
     }} finally {$zip.Dispose()}
 }
 try {
-    foreach ($name in @('../EnigmaxCinePlayer.exe','runtime/../libmpv-2.dll','C:/evil.dll','config/default.ini','runtime/a.dll:stream','runtime\a.dll','assets/evil.lua','movie.mkv','runtime/.dll')) {
+    foreach ($name in @('../EnigmaxCinePlayer.exe','runtime/../libmpv-2.dll','C:/evil.dll','config/default.ini','runtime/a.dll:stream','runtime\a.dll','assets/evil.lua','movie.mkv','runtime/.dll','runtime/java/../../config/resume.json','runtime/java/./bin/java.exe','runtime/java/bin./java.exe','runtime/bdj/other.jar')) {
         Assert (!(Test-PayloadPath $name)) "Ruta aceptada: $name"; $passed++
     }
-    foreach ($name in @('runtime/libstdc++-6.dll','runtime/libgobject-2.0-0.dll')) {
+    foreach ($name in @('runtime/libstdc++-6.dll','runtime/libgobject-2.0-0.dll','runtime/java/bin/server/jvm.dll','runtime/java/legal/java.base/LICENSE','runtime/bdj/libbluray-j2se-1.5.0.jar')) {
         Assert (Test-PayloadPath $name) "Dependencia DLL rechazada: $name"; $passed++
     }
     foreach ($name in @('runtime/CON.dll','runtime/com1.dll','runtime/NUL.dll')) {
@@ -42,12 +42,12 @@ try {
         $p=Join-Path $source $f; [pscustomobject]@{path=$f;bytes=(Get-Item -LiteralPath $p).Length;sha256=Get-Sha256 $p}
     })
     $payload=[pscustomobject]@{format=1;version=$version;files=$files}
-    $many=@($files)+@(1..252 | ForEach-Object {[pscustomobject]@{path="runtime/test-$_.dll";bytes=1;sha256=('0'*64)}})
+    $many=@($files)+@(1..508 | ForEach-Object {[pscustomobject]@{path="runtime/test-$_.dll";bytes=1;sha256=('0'*64)}})
     $limit=Join-Path $base 'limit.json'
     [IO.File]::WriteAllText($limit,([pscustomobject]@{format=1;version=$version;files=$many} | ConvertTo-Json -Depth 5))
-    Assert (@((Read-PayloadManifest $limit $version).files).Count -eq 256) 'No se acepta el límite de 256 archivos'; $passed++
+    Assert (@((Read-PayloadManifest $limit $version).files).Count -eq 512) 'No se acepta el límite de 512 archivos'; $passed++
     [IO.File]::WriteAllText($limit,([pscustomobject]@{format=1;version=$version;files=@($many)+@([pscustomobject]@{path='runtime/overflow.dll';bytes=1;sha256=('0'*64)})} | ConvertTo-Json -Depth 5))
-    Reject {Read-PayloadManifest $limit $version} 'más de 256 archivos'
+    Reject {Read-PayloadManifest $limit $version} 'más de 512 archivos'
     [IO.File]::WriteAllText((Join-Path $source 'package.manifest.json'),($payload | ConvertTo-Json -Depth 5))
     $zipPath=Join-Path $base 'valid.zip'
     $zip=[IO.Compression.ZipFile]::Open($zipPath,[IO.Compression.ZipArchiveMode]::Create)

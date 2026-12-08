@@ -947,7 +947,7 @@ pub fn open_file(owner: usize, subtitles: bool) -> Result<Option<PathBuf>, Strin
     let filter = wide(&crate::i18n::tr(if subtitles {
         "Subtítulos (SRT, ASS, SSA, SUP)\0*.srt;*.ass;*.ssa;*.sup\0Todos los archivos\0*.*\0"
     } else {
-        "Vídeos MKV / MP4 / Blu-ray ISO\0*.mkv;*.mp4;*.iso;*.m2ts\0Vídeos\0*.mkv;*.mp4;*.iso;*.m2ts;*.avi;*.mov;*.webm\0Todos los archivos\0*.*\0"
+        "Vídeos MKV / MP4 / Blu-ray ISO\0*.mkv;*.mp4;*.iso;*.m2ts;*.bdmv\0Vídeos\0*.mkv;*.mp4;*.iso;*.m2ts;*.avi;*.mov;*.webm;*.bdmv\0Todos los archivos\0*.*\0"
     }));
     let title = wide(&crate::i18n::tr(if subtitles {
         "Añadir subtítulos"

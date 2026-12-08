@@ -1,4 +1,6 @@
-# Dependencias de 0.2.24
+# Dependencias de Enigmax CinePlayer 1.0.8
+
+1.0.8 añade exclusivamente para navegación de discos 2D/UHD un JRE privado Eclipse Temurin 17.0.21.1+2 (Windows x64, HotSpot) y los JAR libbluray-j2se-1.5.0 y libbluray-awt-j2se-1.5.0. Se compilan desde la fuente libbluray 1.5.0 usando build-bdj.ps1, con una corrección de URI en BDJClassLoader para rutas Windows con espacios/#/Unicode. No se recompilan ni sustituyen las DLL de mpv/FFmpeg/libbluray. Los avisos y licencias originales de Java se conservan en runtime/java/legal; la procedencia y hashes están en licencias/bdj-runtime.txt. La VM se crea únicamente si el disco necesita BD-J. Se libera junto con el proceso de navegación al salir de la sesión.
 
 Código propio GPL-3.0-or-later. Rust 1.99.1 GNU x64 y w64devkit 2.10.1/GCC 16.2.0 para el ejecutable y puente; MSYS2 UCRT64/GCC 16.2.0, Meson 1.12.1 y Ninja 1.13.2 para el motor. No se requieren para ejecutar.
 

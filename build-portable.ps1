@@ -20,6 +20,11 @@ $package=Join-Path $output "Enigmax-CinePlayer-Portable-$version-windows-x64.zip
 if (Test-Path -LiteralPath $package) {throw "El paquete ya existe: $package. Retíralo explícitamente antes de volver a empaquetar."}
 $files=@('EnigmaxCinePlayer.exe','libmpv-2.dll','assets/enigmax_controls.lua','LICENSE.txt','README.md','DEPENDENCIAS.md','INSTALACION.txt','ACTUALIZACIONES.md','FUENTES.md')
 $files+=Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'runtime') -File -Filter '*.dll' | ForEach-Object {'runtime/'+$_.Name}
+foreach ($directory in @('runtime/java','runtime/bdj')) {
+    $tree=Join-Path $PSScriptRoot $directory
+    if (!(Test-Path -LiteralPath $tree -PathType Container)) {throw "Falta el entorno privado: $directory"}
+    $files+=Get-ChildItem -LiteralPath $tree -Recurse -File | ForEach-Object {$_.FullName.Substring($PSScriptRoot.Length+1).Replace('\','/')}
+}
 $files+=Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'licencias') -File | ForEach-Object {'licencias/'+$_.Name}
 $hashes=@(foreach ($f in ($files | Sort-Object -Unique)) {
     $p=if($f -ceq 'EnigmaxCinePlayer.exe'){$executable}else{Get-PayloadTarget $PSScriptRoot $f}
