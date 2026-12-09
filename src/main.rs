@@ -712,7 +712,8 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             return Ok(());
         }
         Action::Id(id) => match id {
-            7403..=7405 => return disc_menu::navigate(m, s, id),
+            7411 => return disc_menu::quick_menu(m, s),
+            7403..=7410 => return disc_menu::navigate(m, s, id),
             1140..=1152 | 7100..=7107 | 7120..=7125 | 7140..=7142 => {
                 if playback_features::edit_subtitle_aspect(m, s, id)? {
                     return choose_track(m, s, true);
@@ -1362,6 +1363,7 @@ fn run() -> Result<(), String> {
                             .input(&m, kind, body)
                             .and_then(|input| match input {
                                 controls::Input::None => Ok(()),
+                                controls::Input::DiscMenu => disc_menu::quick_menu(&m, &mut state),
                                 controls::Input::Info => {
                                     info(&m, &state);
                                     Ok(())

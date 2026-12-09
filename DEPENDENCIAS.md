@@ -1,4 +1,6 @@
-# Dependencias de Enigmax CinePlayer 1.0.8
+# Dependencias de Enigmax CinePlayer 1.0.9
+
+1.0.9 reutiliza los componentes y revisiones del motor de 1.0.8. El acceso rápido a la navegación usa la sesión existente de libmpv/libbluray; no añade otro decodificador, VM, biblioteca ni renderizador.
 
 1.0.8 añade exclusivamente para navegación de discos 2D/UHD un JRE privado Eclipse Temurin 17.0.21.1+2 (Windows x64, HotSpot) y los JAR libbluray-j2se-1.5.0 y libbluray-awt-j2se-1.5.0. Se compilan desde la fuente libbluray 1.5.0 usando build-bdj.ps1, con una corrección de URI en BDJClassLoader para rutas Windows con espacios/#/Unicode. No se recompilan ni sustituyen las DLL de mpv/FFmpeg/libbluray. Los avisos y licencias originales de Java se conservan en runtime/java/legal; la procedencia y hashes están en licencias/bdj-runtime.txt. La VM se crea únicamente si el disco necesita BD-J. Se libera junto con el proceso de navegación al salir de la sesión.
 

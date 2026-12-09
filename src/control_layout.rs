@@ -27,6 +27,7 @@ impl Projection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Play,
+    DiscMenu,
     PreviousChapter,
     Chapters,
     NextChapter,
@@ -69,6 +70,10 @@ pub struct Layout {
 }
 impl Layout {
     pub fn new(width: i32, height: i32) -> Option<Self> {
+        Self::with_disc(width, height, false)
+    }
+    /// Reserve a button only in native Blu-ray navigation sessions.
+    pub fn with_disc(width: i32, height: i32, disc: bool) -> Option<Self> {
         if !(160..=8192).contains(&width) || !(100..=8192).contains(&height) {
             return None;
         }
@@ -111,12 +116,24 @@ impl Layout {
             ),
         ];
         let mut x = margin + size + gap;
+        if disc {
+            regions.push((
+                Button::DiscMenu,
+                Rect {
+                    x,
+                    y: row,
+                    w: size,
+                    h: size.min(panel - row - 3),
+                },
+            ));
+            x += size + gap;
+        }
         for b in [
             Button::PreviousChapter,
             Button::Chapters,
             Button::NextChapter,
         ] {
-            if width < 480 && b != Button::Chapters {
+            if (width < 480 && b != Button::Chapters) || (disc && width < 360) {
                 continue;
             }
             regions.push((
@@ -771,5 +788,49 @@ mod tests {
         assert!(ou[0].y < 540 && ou[1].y > 540);
         assert_eq!((ou[0].x, ou[1].x), (0, 0));
         assert_eq!(ou[0].pixels, ou[1].pixels);
+    }
+    #[test]
+    fn disc_button_is_conditional_and_reachable_without_collisions() {
+        for width in [160, 320, 360, 480, 640, 960, 1920, 3840] {
+            for height in [100, 360, 540, 1080, 2160] {
+                assert!(
+                    !Layout::new(width, height)
+                        .unwrap()
+                        .regions
+                        .iter()
+                        .any(|(b, _)| *b == Button::DiscMenu)
+                );
+                let l = Layout::with_disc(width, height, true).unwrap();
+                let r = l
+                    .regions
+                    .iter()
+                    .find(|(b, _)| *b == Button::DiscMenu)
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    l.hit(
+                        Projection::Mono,
+                        (r.x + r.w / 2) as f64,
+                        (height - l.panel + r.y + r.h / 2) as f64
+                    ),
+                    Some(Button::DiscMenu)
+                );
+                for (i, (button, a)) in l.regions.iter().enumerate() {
+                    assert!(
+                        a.x >= 0 && a.x + a.w <= width && a.y >= 0 && a.y + a.h <= l.panel,
+                        "{width}x{height}: {button:?}"
+                    );
+                    for (other, b) in &l.regions[i + 1..] {
+                        assert!(
+                            a.x + a.w <= b.x
+                                || b.x + b.w <= a.x
+                                || a.y + a.h <= b.y
+                                || b.y + b.h <= a.y,
+                            "{button:?} overlaps {other:?} at {width}x{height}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

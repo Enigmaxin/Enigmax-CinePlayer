@@ -21,6 +21,7 @@ pub struct Entry {
     pub emphasized: bool,
     pub children: Vec<Entry>,
     pub controls: Option<[Option<u32>; 3]>,
+    pub control_labels: Option<[&'static str; 3]>,
     pub swatch: Option<[u8; 3]>,
     pub slider: Option<Slider>,
 }
@@ -34,6 +35,7 @@ impl Entry {
             emphasized: false,
             children: vec![],
             controls: None,
+            control_labels: None,
             swatch: None,
             slider: None,
         }
@@ -197,6 +199,25 @@ pub fn show_live_panel(
 ) -> Result<u32, String> {
     show_adjustment_panel(m, title, entries, &mut |id, _| callback(id))
 }
+/// A persistent compact panel anchored to its playback button.
+/// An empty callback result commits the action and closes before returning it.
+pub fn show_live_anchored(
+    m: &Mpv,
+    title: &str,
+    entries: Vec<Entry>,
+    button: cineplayer_core::control_layout::Button,
+    callback: &mut dyn FnMut(u32) -> Result<Vec<Entry>, String>,
+) -> Result<u32, String> {
+    show_sized(
+        m,
+        title,
+        entries,
+        true,
+        Some(button),
+        Some(&mut |id, _| callback(id)),
+        None,
+    )
+}
 /// The callback's second argument is true when the selection is committed.
 pub fn show_adjustment_panel(
     m: &Mpv,
@@ -223,6 +244,9 @@ fn update_activation(
         return Ok(Some(id));
     };
     let entries = callback(id, commit)?;
+    if entries.is_empty() {
+        return Ok(Some(id));
+    }
     let page = pages.last_mut().ok_or("Menú vacío")?;
     page.selected = entries.iter().position(|e| {
         e.enabled
@@ -290,7 +314,7 @@ fn show_sized(
     let (mut w, mut h) = dimensions(m);
     let mode = projection(m);
     let opener = anchor.or_else(|| {
-        Layout::new(w, h).and_then(|l| {
+        toolbar_layout(m, w, h).and_then(|l| {
             l.hit(
                 mode,
                 m.get("mouse-pos/x")
@@ -305,6 +329,8 @@ fn show_sized(
     let mut canvas: Option<Canvas> = None;
     let mut canvas_size = (0, 0);
     let mut dirty = true;
+    #[cfg(test)]
+    let mut revision = 0u64;
     let mut mouse_down = false;
     let mut slider_drag: Option<usize> = None;
     #[cfg(test)]
@@ -335,7 +361,7 @@ fn show_sized(
         }
         if (!wide || live.is_some())
             && let Some(button) = opener
-            && let Some(layout) = Layout::new(w, h)
+            && let Some(layout) = toolbar_layout(m, w, h)
             && let Some((_, anchor)) = layout.regions.iter().find(|(b, _)| *b == button)
         {
             g.rect.x = anchor.x.clamp(8, (w - g.rect.w - 8).max(8));
@@ -554,6 +580,12 @@ fn show_sized(
                 }
                 if let Some(buttons) = item.controls {
                     for (slot, action) in buttons.iter().enumerate() {
+                        if item
+                            .control_labels
+                            .is_some_and(|labels| labels[slot].is_empty())
+                        {
+                            continue;
+                        }
                         let mut rect = inline_button(g.rect.w, g.row, slot);
                         rect.y += y;
                         c.rounded(
@@ -570,7 +602,7 @@ fn show_sized(
                             rect.y + (rect.h - g.font) / 2,
                             rect.w - 10,
                             rect.h,
-                            ["−", "+", "↺"][slot],
+                            item.control_labels.unwrap_or(["−", "+", "↺"])[slot],
                         );
                     }
                 }
@@ -600,7 +632,10 @@ fn show_sized(
             }
             dirty = false;
             #[cfg(test)]
-            m.set("user-data/enigmax-popup-state",&serde_json::json!({"client":name,"w":w,"h":h,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
+            {
+                revision += 1;
+                m.set("user-data/enigmax-popup-state",&serde_json::json!({"revision":revision,"client":name,"w":w,"h":h,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
+            }
         }
         if m.get("path") != source
             || track_identity(m) != tracks
@@ -799,6 +834,7 @@ fn show_sized(
                 let inline = pages
                     .last()
                     .and_then(|p| p.items.get(index))
+                    .filter(|e| e.enabled)
                     .and_then(|e| e.controls);
                 let chosen = if let Some(buttons) = inline {
                     pages.last_mut().unwrap().selected = Some(index);
@@ -836,7 +872,7 @@ fn show_sized(
                 } else {
                     if !g.rect.contains(x, y)
                         && let Some(hit) =
-                            Layout::new(w, h).and_then(|l| l.hit(mode, values[2], values[3]))
+                            toolbar_layout(m, w, h).and_then(|l| l.hit(mode, values[2], values[3]))
                         && Some(hit) != opener
                         && !(live.is_some()
                             && hit == cineplayer_core::control_layout::Button::Subtitles)
@@ -859,6 +895,13 @@ fn show_sized(
         }
     }
 }
+fn toolbar_layout(m: &Mpv, w: i32, h: i32) -> Option<Layout> {
+    Layout::with_disc(
+        w,
+        h,
+        m.user_data("user-data/enigmax-disc-session").as_deref() == Some("yes"),
+    )
+}
 fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
     m.get("track-list")
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -875,6 +918,22 @@ fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_panel_exit_is_committed_before_the_caller_changes_session() {
+        let mut pages = vec![Page::new(
+            "Disc".into(),
+            vec![Entry::action(7405, "Direct".into())],
+        )];
+        let mut callback = |id, _| {
+            assert_eq!(id, 7405);
+            Ok(vec![])
+        };
+        assert_eq!(
+            finish_activation(&mut pages, 7405, &mut Some(&mut callback)).unwrap(),
+            Some(7405)
+        );
+        assert_eq!(pages[0].items.len(), 1);
+    }
     #[test]
     fn live_child_check_marks_survive_back_and_reentry() {
         let mut group = Entry::action(100, "Grupo".into());

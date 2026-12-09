@@ -2811,7 +2811,8 @@ mod state_tests {
         );
     }
     fn iso_pump(m: &mut Mpv, s: &mut State, done: impl Fn(&Mpv, &State) -> bool) {
-        let until = Instant::now() + Duration::from_secs(25);
+        let started = Instant::now();
+        let until = started + Duration::from_secs(25);
         let trace = std::env::var_os("ENIGMAX_TEST_ISO_LOG").is_some();
         while Instant::now() < until {
             let e = m.wait(0.03);
@@ -2822,6 +2823,21 @@ mod state_tests {
             } else {
                 None
             };
+            if trace && matches!(id, 5 | 8 | 20 | 21) {
+                println!(
+                    "resume trace t={:.3} event={id} path={:?} pos={:?} audio={:?} seeking={:?} pending={} target={:?} requested={} start={:?} demux_start={:?}",
+                    started.elapsed().as_secs_f64(),
+                    m.get("path"),
+                    m.get("time-pos"),
+                    m.get("audio-pts"),
+                    m.get("seeking"),
+                    s.pending_load,
+                    s.resume,
+                    s.resume_requested,
+                    m.get("options/start"),
+                    m.get("demuxer-start-time")
+                );
+            }
             if id == 5 && cookie & (1_u64 << 63) != 0 {
                 m.seek_reply(cookie).unwrap();
             }

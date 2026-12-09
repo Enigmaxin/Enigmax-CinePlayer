@@ -371,6 +371,7 @@ impl Frame {
 }
 pub enum Input {
     None,
+    DiscMenu,
     Menu,
     Parallax,
     Options,
@@ -395,6 +396,7 @@ pub struct Controls {
     rendered: bool,
     title: String,
     startup_key: String,
+    disc: bool,
 }
 impl Controls {
     /// A sparse strip covering both eye cursors uses mpv's highest bitmap ID.
@@ -631,6 +633,13 @@ impl Controls {
         self.config.clear();
     }
     pub fn sync(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
+        let disc = s.disc.worker && s.disc.native;
+        if self.disc != disc {
+            self.disc = disc;
+            self.drag = None;
+            self.fraction = None;
+            self.last.clear();
+        }
         let title = if s.features.status.starts_with("Esperando datos") {
             format!(
                 "{} · {}",
@@ -710,7 +719,7 @@ impl Controls {
     }
     pub fn draw(&mut self, m: &Mpv, body: &str) -> Result<(), String> {
         let f = Frame::parse(body).ok_or("Estado de controles no válido")?;
-        let l = Layout::new(f.w, f.h).ok_or("Tamaño de controles no válido")?;
+        let l = Layout::with_disc(f.w, f.h, self.disc).ok_or("Tamaño de controles no válido")?;
         crate::subtitle_clearance::controls(m, Some((&l, self.mode)))?;
         let hover = l.hit(self.mode, f.x, f.y);
         let progress = self
@@ -908,6 +917,7 @@ impl Controls {
                 }
                 Button::Back => texts.push((r.x, cy - l.panel / 10, "−10".into())),
                 Button::Forward => texts.push((r.x, cy - l.panel / 10, "+10".into())),
+                Button::DiscMenu => texts.push((r.x + r.w / 8, cy - l.panel / 10, "BD".into())),
                 Button::Stereo => texts.push((r.x + r.w / 5, cy - l.panel / 10, "3D".into())),
                 Button::Parallax => texts.push((r.x + r.w / 8, cy - l.panel / 10, "↔".into())),
                 Button::Info => texts.push((r.x + r.w / 4, cy - l.panel / 10, "ⓘ".into())),
@@ -992,6 +1002,7 @@ impl Controls {
         }
         if let Some(
             button @ (Button::Audio
+            | Button::DiscMenu
             | Button::Subtitles
             | Button::PreviousChapter
             | Button::Chapters
@@ -1007,6 +1018,7 @@ impl Controls {
                 l.panel * 42 / 100,
                 match button {
                     Button::Info => "Información de audio y vídeo",
+                    Button::DiscMenu => "Menú del disco",
                     Button::Parallax => "Paralaje / Convergencia",
                     Button::Swap => "Intercambiar ojos izquierdo / derecho",
                     Button::Audio => "Pista de audio",
@@ -1065,7 +1077,7 @@ impl Controls {
     }
     pub fn input(&mut self, m: &Mpv, kind: &str, body: &str) -> Result<Input, String> {
         let f = Frame::parse(body).ok_or("Entrada de controles no válida")?;
-        let l = Layout::new(f.w, f.h).ok_or("Tamaño de controles no válido")?;
+        let l = Layout::with_disc(f.w, f.h, self.disc).ok_or("Tamaño de controles no válido")?;
         match kind {
             "cancel" => {
                 self.drag = None;
@@ -1109,6 +1121,7 @@ impl Controls {
                     }
                     Some(b) if Some(b) == hit => match b {
                         Button::Play => m.command_async(&["cycle", "pause"], 2)?,
+                        Button::DiscMenu => return Ok(Input::DiscMenu),
                         Button::PreviousChapter => return Ok(Input::ChapterStep(-1)),
                         Button::Chapters => return Ok(Input::Chapters),
                         Button::NextChapter => return Ok(Input::ChapterStep(1)),
@@ -1149,6 +1162,51 @@ fn time(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disc_controls_follow_the_session_and_dispatch_the_shared_hit_region() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = tempfile::tempdir().unwrap();
+        let m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        for (k, v) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+        ] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        let mut state = State::new(dir.path(), true);
+        let mut c = Controls::default();
+        for (worker, native, visible) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            state.disc.worker = worker;
+            state.disc.native = native;
+            c.sync(&m, &state).unwrap();
+            assert_eq!(c.disc, visible);
+            if visible {
+                let l = Layout::with_disc(960, 540, true).unwrap();
+                let r = l
+                    .regions
+                    .iter()
+                    .find(|(b, _)| *b == Button::DiscMenu)
+                    .unwrap()
+                    .1;
+                let body = format!(
+                    "960|540|{}|{}|0|0|50|0|0",
+                    r.x + r.w / 2,
+                    540 - l.panel + r.y + r.h / 2
+                );
+                assert!(matches!(c.input(&m, "down", &body).unwrap(), Input::None));
+                assert!(matches!(c.input(&m, "up", &body).unwrap(), Input::DiscMenu));
+            }
+        }
+    }
     #[test]
     fn title_repainting_matches_a_fresh_canvas_and_each_eye_projection() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -96,7 +96,15 @@ local function cancel_click()
 end
 local startup_choice=false
 local function choosing() return startup_choice end
-local function disc_menu() return mp.get_property_bool('disc-menu-active',false) and mp.get_property('user-data/enigmax-disc-session')=='yes' end
+local disc_session, disc_active = false, false
+local function disc_menu() return disc_session and disc_active end
+local function update_disc_bindings()
+    -- libmpv's built-in discnav section sits above script sections. Route this
+    -- session through our own equivalent bindings so HUD/popups can own focus.
+    if not disc_session then return end
+    mp.disable_key_bindings('discnav')
+    if not popup_open and disc_menu() then mp.enable_key_bindings('enigmax_disc') else mp.disable_key_bindings('enigmax_disc') end
+end
 local function screen_click()
     cancel_click()
     if popup_open then return end
@@ -158,6 +166,7 @@ local function over_controls()
     return inside(a) or inside(b)
 end
 local function areas()
+    update_disc_bindings()
     local w, h = mp.get_osd_size()
     if not w or not h then return end
     mp.set_mouse_area(0,0,w,h,'enigmax_show')
@@ -243,17 +252,20 @@ mp.set_key_bindings({
 },'enigmax_show','force')
 mp.enable_key_bindings('enigmax_show','allow-vo-dragging+allow-hide-cursor')
 local disc_keys={}
-for _,pair in ipairs({{'LEFT','left'},{'RIGHT','right'},{'UP','up'},{'DOWN','down'},{'ENTER','select'},{'ESC','prev'}}) do
+for _,pair in ipairs({{'LEFT','left'},{'RIGHT','right'},{'UP','up'},{'DOWN','down'},{'ENTER','select'},{'ESC','prev'},{'BS','prev'}}) do
     local nav=pair[2]
     disc_keys[#disc_keys+1]={pair[1],function()mp.commandv('discnav',nav)end}
 end
 mp.set_key_bindings(disc_keys,'enigmax_disc','force')
 mp.disable_key_bindings('enigmax_disc')
-local function update_disc_bindings()
-    if disc_menu() then mp.enable_key_bindings('enigmax_disc') else mp.disable_key_bindings('enigmax_disc') end
-end
-mp.observe_property('disc-menu-active','bool',update_disc_bindings)
-mp.observe_property('user-data/enigmax-disc-session','native',update_disc_bindings)
+mp.observe_property('disc-menu-active','bool',function(_,value)
+    disc_active=value==true;update_disc_bindings()
+end)
+mp.observe_property('user-data/enigmax-disc-session','native',function(_,value)
+    disc_session=value=='yes'
+    if not disc_session then mp.disable_key_bindings('enigmax_disc') end
+    update_disc_bindings()
+end)
 local function control_move()
     cursor_draw(true);if not mouse_suppressed or over_controls() or dragging then show() end
     if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end

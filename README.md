@@ -1,6 +1,27 @@
-# Enigmax CinePlayer 1.0.8 — Windows 11 x64
+# Enigmax CinePlayer 1.0.9 — Windows 11 x64
 
-## Menús Blu-ray y UHD de 1.0.8
+## Acceso rápido al menú del disco
+
+Durante una sesión de navegación Blu-ray 2D/UHD, el botón **BD** de los controles
+inferiores y la entrada **Menú del disco** abren el mismo panel: menú principal,
+menú emergente, flechas, OK y reproducción directa de la película. Las flechas
+mantienen abierto el panel. Escape, Volver, la cruz, un clic fuera o volver a pulsar
+BD lo cierran. Al abrir el menú principal/emergente se cierra el panel para dar
+el foco al disco. El control de dirección solo se habilita si el motor informa
+que hay un menú activo. Cada disco determina qué acciones admite.
+
+El botón se conserva al entrar en la película dentro de la sesión de menús.
+No aparece en archivos normales, Blu-ray 3D ni reproducción directa sin menús.
+Se reutiliza el motor y no se añade un proceso, sondeo ni renderizador residente.
+
+### Incidencia conocida de reanudación ISO
+
+En una ISO de prueba, recuperar 123,5 s termina en 125,792 s por el punto de
+acceso de vídeo disponible. Se ha localizado y ensayado una mitigación de
+lectura previa, pero no está activada en 1.0.9. Véase VERIFICACION_1.0.9.md
+incluido en las fuentes; no se presenta esa recuperación como corregida.
+
+## Menús Blu-ray y UHD
 
 Al abrir una ISO o carpeta Blu-ray 2D/UHD previamente desprotegida con menú,
 se pregunta siempre si abrir el menú original o reproducir la película directamente.
@@ -8,7 +29,7 @@ Sin menú se mantiene la reproducción directa. Los discos 3D conservan la ruta 
 directa y su selector de visualización; no se ofrecen menús Blu-ray 3D.
 
 Se puede arrastrar la carpeta raíz, su carpeta BDMV o abrir BDMV/index.bdmv.
-En una sesión con menús, «Navegación Blu-ray» ofrece menú principal (Ctrl+M),
+En una sesión con menús, «Menú del disco» ofrece menú principal (Ctrl+M),
 menú emergente (Ctrl+P) y reproducción directa. Las flechas, Intro y los clics
 navegan por el menú del disco cuando está visible; el clic no pausa el menú.
 
@@ -22,7 +43,9 @@ función verificada. La compatibilidad con aplicaciones BD-J particulares,
 contenido secundario y funciones interactivas especiales requiere comprobar
 cada disco; no se garantiza la compatibilidad universal.
 
-**Actualización desde versiones anteriores:** extrae manualmente este ZIP
+**Desde 1.0.8:** el actualizador admite este paquete.
+
+**Desde 1.0.7 o anteriores:** extrae manualmente este ZIP
 completo junto con tu carpeta config conservada. Los actualizadores antiguos
 rechazan las nuevas rutas Java y el mayor número de archivos; 1.0.8 amplía
 esa validación para futuras actualizaciones. No copies únicamente el EXE.
@@ -30,24 +53,24 @@ esa validación para futuras actualizaciones. No copies únicamente el EXE.
 ### Cómo actualizar desde 1.0.7 o anteriores
 
 1. Cierra CinePlayer.
-2. Descarga el **ZIP portátil completo** de 1.0.8 desde la release oficial.
+2. Descarga el **ZIP portátil completo** de 1.0.9 desde la release oficial.
 3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
    los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
-4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.0.8**.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.0.9**.
 
 El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
 extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
 Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
 paquete ampliado para las siguientes versiones.
 
-Los resultados y límites se documentan en VERIFICACION_1.0.8.md.
+Los resultados actuales se documentan en VERIFICACION_1.0.9.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
 
 ## Cambios de la versión 1.0.7
 
 - La barra reserva temporalmente espacio para subtítulos SRT y PGS convencionales mientras está visible, sin guardar el desplazamiento. Al ocultarse se recupera la posición elegida. Los ASS conservan su composición original.
 - Los controles permanecen visibles al situar el puntero sobre ellos o arrastrar un control. Fuera de su zona se ocultan tras unos 450 ms; para mostrarlos de nuevo, acerca el puntero a la barra.
 
-## Validación de esta entrega
+## Validación histórica de 1.0.7
 
 Los resultados y límites de la entrega local 1.0.7 se documentan en `VERIFICACION_1.0.7.md`, incluido en las fuentes. El desplazamiento temporal no reconstruye la cadena de vídeo ni se guarda como preferencia. Los subtítulos ASS mantienen sus posiciones; la ocultación rápida de la barra permite volver a verlos.
 

@@ -20,7 +20,10 @@ local function on_state(_,value)
             mp.commandv('script-message-to',state.client,'popup-input','move',table.concat({w,h,0,0,0,30,50,1,0,0},'|'))
             return
         end
-        if cfg.capture then mp.commandv('screenshot-to-file',cfg.capture,'window') end
+        if cfg.capture then
+            mp.commandv('screenshot-to-file',cfg.capture,'window')
+            if cfg.capture_once then cfg.capture=nil end
+        end
         local body
         if type(wanted)=='string' and wanted:sub(1,1)=='@' and wanted~='@back' and cfg.expected_label then
             local found=false;for _,label in ipairs(state.labels)do if label==cfg.expected_label then found=true end end

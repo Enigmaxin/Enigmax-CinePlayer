@@ -315,11 +315,7 @@ pub fn menu_active(m: &Mpv) -> bool {
 
 pub fn add_menu(root: &crate::windows::Menu, s: &State) -> Result<(), String> {
     if s.disc.worker {
-        let nav = crate::windows::Menu::new()?;
-        nav.item(7403, "Menú principal del disco\tCtrl+M", false)?;
-        nav.item(7404, "Menú emergente del disco\tCtrl+P", false)?;
-        nav.item(7405, "Reproducir película directamente", false)?;
-        root.submenu("Navegación Blu-ray", nav)?;
+        root.item(7411, "Menú del disco", false)?;
     }
     Ok(())
 }
@@ -331,6 +327,10 @@ pub fn navigate(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
     match id {
         7403 => m.command_async(&["discnav", "menu"], 0),
         7404 => m.command_async(&["discnav", "popup"], 0),
+        7406..=7410 if s.disc.native && menu_active(m) => {
+            let nav = ["up", "down", "left", "right", "select"][(id - 7406) as usize];
+            m.command_async(&["discnav", nav], 0)
+        }
         7405 => {
             let path = s.disc.requested.clone().unwrap_or_else(|| s.source.clone());
             launch(m, s, &path, Destination::Movie)
@@ -339,9 +339,217 @@ pub fn navigate(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
     }
 }
 
+fn quick_entries(m: &Mpv) -> Vec<crate::popup::Entry> {
+    use crate::popup::Entry;
+    let action = |id, label: &str| Entry::action(id, crate::i18n::tr(label).into_owned());
+    let active = menu_active(m);
+    let pad = |id, label: &str, buttons, symbols| {
+        let mut row = action(id, label);
+        row.enabled = active;
+        row.controls = Some(if active { buttons } else { [None; 3] });
+        row.control_labels = Some(symbols);
+        row
+    };
+    vec![
+        action(7403, "Menú principal del disco"),
+        action(7404, "Menú emergente del disco"),
+        pad(7430, "Arriba", [None, Some(7406), None], ["", "↑", ""]),
+        pad(
+            7431,
+            "Navegar",
+            [Some(7408), Some(7410), Some(7409)],
+            ["←", "OK", "→"],
+        ),
+        pad(7432, "Abajo", [None, Some(7407), None], ["", "↓", ""]),
+        action(7405, "Reproducir película directamente"),
+    ]
+}
+
+pub fn quick_menu(m: &Mpv, s: &mut State) -> Result<(), String> {
+    if !s.disc.worker || !s.disc.native || s.closing {
+        return Ok(());
+    }
+    let id = crate::popup::show_live_anchored(
+        m,
+        &crate::i18n::tr("Menú del disco"),
+        quick_entries(m),
+        cineplayer_core::control_layout::Button::DiscMenu,
+        &mut |id| {
+            // Return to the disc before changing title/menu or launching a new
+            // process. Arrow commands keep this bounded panel and decoder alive.
+            if matches!(id, 7403..=7405) {
+                return Ok(Vec::new());
+            }
+            navigate(m, s, id)?;
+            Ok(quick_entries(m))
+        },
+    )?;
+    if matches!(id, 7403..=7405) {
+        navigate(m, s, id)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_access_is_absent_and_safe_outside_native_disc_navigation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let temp = tempfile::tempdir().unwrap();
+        let m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        for (k, v) in [("vo", "null"), ("ao", "null"), ("idle", "yes")] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        let mut s = State::new(temp.path(), true);
+        let menu = crate::windows::Menu::new().unwrap();
+        add_menu(&menu, &s).unwrap();
+        assert!(menu.entries().unwrap().is_empty());
+        quick_menu(&m, &mut s).unwrap();
+        let entries = quick_entries(&m);
+        for row in entries.iter().filter(|e| e.controls.is_some()) {
+            assert!(!row.enabled);
+            assert_eq!(row.controls, Some([None; 3]));
+        }
+        s.disc.worker = true;
+        let menu = crate::windows::Menu::new().unwrap();
+        add_menu(&menu, &s).unwrap();
+        assert_eq!(menu.entries().unwrap()[0].id, 7411);
+        // A worker still validating/loading the disc cannot open a panel yet.
+        quick_menu(&m, &mut s).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Read-only real-disc UI integration; requires ENIGMAX_TEST_MENU_DISC"]
+    fn quick_access_navigates_closes_and_keeps_the_native_transport() {
+        use cineplayer_core::control_layout::{Button, Layout};
+        use std::time::{Duration, Instant};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let temp = tempfile::tempdir().unwrap();
+        let _java_dependencies = if std::env::var_os("ENIGMAX_TEST_MENU_JAVA").is_some() {
+            native_dependencies(root).unwrap()
+        } else {
+            Vec::new()
+        };
+        let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        crate::configure(&m, true, root).unwrap();
+        for (k, v) in [
+            ("geometry", "960x540"),
+            ("ao", "null"),
+            ("disc-menu", "yes"),
+            ("pause", "no"),
+        ] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        let mut s = State::new(temp.path(), true);
+        s.disc.worker = true;
+        s.disc.validated = true;
+        m.set("user-data/enigmax-disc-session", "yes").unwrap();
+        crate::player::load(
+            &m,
+            &mut s,
+            &std::env::var("ENIGMAX_TEST_MENU_DISC").unwrap(),
+            None,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if m.wait(0.02).id == 8 {
+                s.pending_load = false;
+            }
+            if menu_active(&m) && m.get("video-params/w").is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "No disc menu appeared");
+        }
+        assert!(s.disc.native);
+        let mut controls = crate::controls::Controls::default();
+        controls.ready();
+        controls.sync(&m, &s).unwrap();
+        m.command(&[
+            "load-script",
+            root.join("verificacion/tests/stereo_popup.lua")
+                .to_str()
+                .unwrap(),
+        ])
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while m.user_data("user-data/enigmax-popup-qa-ready").as_deref() != Some("yes") {
+            m.wait(0.02);
+            assert!(Instant::now() < deadline);
+        }
+        let path = m.get("path");
+        let vf = m.get("vf");
+        let generation = s.generation;
+        let before = (
+            m.get("time-pos"),
+            m.get("frame-drop-count"),
+            m.get("decoder-frame-drop-count"),
+        );
+        let repeats = std::env::var("ENIGMAX_TEST_MENU_REPEAT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, 20);
+        for _ in 0..repeats {
+            for sequence in [
+                serde_json::json!([7406, 7408, 7409, 7407, "@escape"]),
+                serde_json::json!(["@outside"]),
+            ] {
+                let mut cfg = serde_json::json!({"sequence":sequence});
+                if let Ok(path) = std::env::var("ENIGMAX_TEST_MENU_CAPTURE") {
+                    cfg["capture"] = path.into();
+                    cfg["capture_once"] = true.into();
+                }
+                m.set("user-data/enigmax-popup-test", &cfg.to_string())
+                    .unwrap();
+                quick_menu(&m, &mut s).unwrap();
+                assert_eq!(m.get("path"), path);
+                assert_eq!(m.get("vf"), vf);
+                assert_eq!(s.generation, generation);
+                assert_eq!(
+                    m.user_data("user-data/enigmax-popup-state").as_deref(),
+                    Some("")
+                );
+            }
+        }
+        let w = m.get("osd-width").unwrap().parse().unwrap();
+        let h = m.get("osd-height").unwrap().parse().unwrap();
+        let l = Layout::with_disc(w, h, true).unwrap();
+        let r = l
+            .regions
+            .iter()
+            .find(|(b, _)| *b == Button::DiscMenu)
+            .unwrap()
+            .1;
+        let body = format!(
+            "{w}|{h}|{}|{}|0|0|50|0|0",
+            r.x + r.w / 2,
+            h - l.panel + r.y + r.h / 2
+        );
+        m.set(
+            "user-data/enigmax-popup-test",
+            &serde_json::json!({"close_button":body}).to_string(),
+        )
+        .unwrap();
+        quick_menu(&m, &mut s).unwrap();
+        assert_eq!(m.get("path"), path);
+        assert!(!s.closing);
+        println!(
+            "Panel cycles={repeats}; clock/drops/decoder before={before:?} after={:?}",
+            (
+                m.get("time-pos"),
+                m.get("frame-drop-count"),
+                m.get("decoder-frame-drop-count")
+            )
+        );
+        println!(
+            "Native disc: arrows, persistent panel, Escape, outside click, opener toggle and unchanged transport verified"
+        );
+        m.command(&["quit"]).unwrap();
+    }
 
     #[test]
     fn ffi_prefix_matches_pinned_windows_x64_headers() {

@@ -74,6 +74,7 @@ pub fn choose(
                     enabled: false,
                     emphasized: false,
                     controls: None,
+                    control_labels: None,
                     swatch: None,
                     slider: None,
                     checked: false,
@@ -605,6 +606,7 @@ pub fn overlay_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
                 enabled: false,
                 emphasized: false,
                 controls: None,
+                control_labels: None,
                 swatch: None,
                 slider: None,
                 children: vec![],
@@ -722,6 +724,7 @@ impl Menu {
                     enabled: state & 3 == 0,
                     emphasized: false,
                     controls: None,
+                    control_labels: None,
                     swatch: None,
                     slider: None,
                     children: if child.is_null() {
