@@ -1,11 +1,20 @@
 {
   "format": 1,
-  "version": "1.0.4",
+  "version": "1.1.0",
   "dependencies": {
-    "url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.0.1/Enigmax-CinePlayer-Dependency-Sources-1.0.1.zip",
-    "name": "Enigmax-CinePlayer-Dependency-Sources-1.0.1.zip",
-    "size": 1332066457,
-    "sha256": "eda9c5bdb7acd809a6e167420ad9a832f3002287d71f11fa2c03011b50420ff1",
-    "local_equivalent": "Enigmax-CinePlayer-Dependency-Sources-1.0.4.zip"
+    "url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.1.0/Enigmax-CinePlayer-Dependency-Sources-1.1.0.zip",
+    "name": "Enigmax-CinePlayer-Dependency-Sources-1.1.0.zip",
+    "size": 1330953735,
+    "sha256": "91b874d573c2b02736260983b0dcea9b731188cf02cfebf40d197fb4dd30ab07",
+    "local_equivalent": "Enigmax-CinePlayer-Dependency-Sources-1.1.0.zip",
+    "upload_required": true
+  },
+  "java_sources": {
+    "name": "Enigmax-CinePlayer-Java-Sources-1.0.8.zip",
+    "size": 109919896,
+    "sha256": "43469c9bad1404abac9121b9ad82ccb6e7a4b3956441e002007c2c73c2e68e38",
+    "official_source": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk-sources_17.0.21.1_2.tar.gz",
+    "url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.0.8/Enigmax-CinePlayer-Java-Sources-1.0.8.zip",
+    "local_equivalent": "Enigmax-CinePlayer-Java-Sources-1.1.0.zip"
   }
 }

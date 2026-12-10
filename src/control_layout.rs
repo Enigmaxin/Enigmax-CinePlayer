@@ -74,11 +74,14 @@ impl Layout {
     }
     /// Reserve a button only in native Blu-ray navigation sessions.
     pub fn with_disc(width: i32, height: i32, disc: bool) -> Option<Self> {
+        Self::with_preferences(width, height, disc, false)
+    }
+    pub fn with_preferences(width: i32, height: i32, disc: bool, large: bool) -> Option<Self> {
         if !(160..=8192).contains(&width) || !(100..=8192).contains(&height) {
             return None;
         }
-        let panel = ((height as f64 * 0.1).round() as i32)
-            .clamp(88, 160)
+        let panel = ((height as f64 * if large { 0.135 } else { 0.1 }).round() as i32)
+            .clamp(if large { 120 } else { 88 }, if large { 216 } else { 160 })
             .min(height);
         let size = (panel * 32 / 100).max(24).min(
             (width
@@ -504,6 +507,24 @@ pub fn anaglyph_hud(source: &[u8], width: i32, height: i32, g: Glasses) -> Vec<u
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn large_controls_keep_hit_testing_and_projection_consistent() {
+        use super::*;
+        for w in [160, 320, 480, 640, 960, 1920, 3840] {
+            for h in [100, 360, 720, 1080, 2160] {
+                for disc in [false, true] {
+                    let l = Layout::with_preferences(w, h, disc, true).unwrap();
+                    assert!(l.panel <= h);
+                    for (button, r) in &l.regions {
+                        assert!(
+                            r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= l.panel,
+                            "{w} {h} {button:?}: {r:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     use super::*;
     #[test]
     fn seek_and_volume_follow_the_actual_depth_shifted_planes_in_each_eye() {

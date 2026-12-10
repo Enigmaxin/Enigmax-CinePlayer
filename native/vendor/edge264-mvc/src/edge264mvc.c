@@ -339,7 +339,7 @@ static void flush_decoder(Edge264MvcDecoder *dec) {
 	if (dec->n_threads)
 		pthread_mutex_lock(&dec->lock);
 	flush_frames(dec);
-	clear_decoder(dec); // frames received but not released yet stay valid
+	clear_decoder(dec, 0); // frames received but not released yet stay valid
 	if (dec->n_threads)
 		pthread_mutex_unlock(&dec->lock);
 }
@@ -806,8 +806,10 @@ static int get_frame(Edge264MvcDecoder *dec, Edge264MvcOutput *out, int borrow) 
 				int queued0 = queue_len(dec, 0);
 				int queued1 = queue_len(dec, 1);
 				int bumpable = max(1, mask_popcount(dec->to_get_frames & ~dec->output_frames));
-				// fullness (would-be ENOBUFS) mid-stream, or end-of-stream drain
-				force_unpaired = dec->flushing || queued0 + queued1 + bumpable > QUEUE_SIZE;
+				// fullness (would-be ENOBUFS) mid-stream, end-of-stream drain, or a
+				// base view that no dependent view can come for (see unpaired_frames)
+				force_unpaired = dec->flushing || (dec->unpaired_frames >> pic0 & 1) ||
+					queued0 + queued1 + bumpable > QUEUE_SIZE;
 			}
 		}
 		if (dec->ssps.BitDepth_Y == 0 || idx1 >= 0 || force_unpaired) {

@@ -24,6 +24,7 @@ EXPORTS
     av_amf_display_mastering_meta_to_hdrmeta
     av_amf_extract_hdr_metadata
     av_amf_get_color_profile
+    av_amf_get_memory_type
     av_amf_light_metadata_to_hdrmeta
     av_amf_to_av_format
     av_append_path_component
@@ -178,6 +179,7 @@ EXPORTS
     av_dovi_find_level
     av_dovi_metadata_alloc
     av_downmix_info_update_side_data
+    av_downmix_matrix_alloc
     av_dynamic_hdr_plus_alloc
     av_dynamic_hdr_plus_create_side_data
     av_dynamic_hdr_plus_from_t35
@@ -198,6 +200,7 @@ EXPORTS
     av_encryption_info_get_side_data
     av_encryption_init_info_add_side_data
     av_encryption_init_info_alloc
+    av_encryption_init_info_append_side_data
     av_encryption_init_info_free
     av_encryption_init_info_get_side_data
     av_escape
@@ -229,7 +232,9 @@ EXPORTS
     av_fifo_write
     av_fifo_write_from_cb
     av_file_map
+    av_file_map_shared
     av_file_unmap
+    av_file_unmap_shared
     av_film_grain_params_alloc
     av_film_grain_params_create_side_data
     av_film_grain_params_select
@@ -267,6 +272,12 @@ EXPORTS
     av_frame_unref
     av_free
     av_freep
+    av_gain_map_channels_identical
+    av_gain_map_params_alloc
+    av_gain_map_params_create_side_data
+    av_gain_map_params_from_iso21496
+    av_gain_map_params_to_iso21496
+    av_gain_map_params_validate
     av_gcd
     av_gcd_q
     av_get_alt_sample_fmt
@@ -324,6 +335,7 @@ EXPORTS
     av_hwframe_ctx_create_derived
     av_hwframe_ctx_init
     av_hwframe_get_buffer
+    av_hwframe_get_transfer_buffer
     av_hwframe_map
     av_hwframe_transfer_data
     av_hwframe_transfer_get_formats
@@ -626,7 +638,9 @@ EXPORTS
     avpriv_request_sample
     avpriv_set_systematic_pal2
     avpriv_slicethread_create
+    avpriv_slicethread_create2
     avpriv_slicethread_execute
+    avpriv_slicethread_execute2
     avpriv_slicethread_free
     avpriv_solve_lls
     avpriv_tempfile

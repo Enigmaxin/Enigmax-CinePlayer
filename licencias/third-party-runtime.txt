@@ -8188,7 +8188,7 @@ EXHIBIT A -Mozilla Public License.
 
 
 
-Component: mingw-w64-ucrt-x86_64-dav1d 1.5.4-1
+Component: mingw-w64-ucrt-x86_64-dav1d 1.5.5-1
 License identifiers: spdx:BSD-2-Clause
 
 
@@ -21087,7 +21087,7 @@ Component: mingw-w64-ucrt-x86_64-glib2 2.90.1-1
 License identifiers: spdx:LGPL-2.1-or-later
 
 
-Component: mingw-w64-ucrt-x86_64-pango 1.58.2-1
+Component: mingw-w64-ucrt-x86_64-pango 1.59.0-1
 License identifiers: spdx:LGPL-2.1
 
 
@@ -21576,7 +21576,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 
-Component: mingw-w64-ucrt-x86_64-pango 1.58.2-1
+Component: mingw-w64-ucrt-x86_64-pango 1.59.0-1
 License identifiers: spdx:LGPL-2.1
 
 
@@ -21619,7 +21619,7 @@ Component: mingw-w64-ucrt-x86_64-libwebp 1.6.0-1
 License identifiers: spdx:BSD-3-Clause
 
 
-Component: mingw-w64-ucrt-x86_64-expat 2.9.0-1
+Component: mingw-w64-ucrt-x86_64-expat 2.11.0-1
 License identifiers: spdx:MIT
 
 
@@ -25543,11 +25543,11 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 
-Component: mingw-w64-ucrt-x86_64-pango 1.58.2-1
+Component: mingw-w64-ucrt-x86_64-pango 1.59.0-1
 License identifiers: spdx:LGPL-2.1
 
 
-Component: mingw-w64-ucrt-x86_64-pango 1.58.2-1
+Component: mingw-w64-ucrt-x86_64-pango 1.59.0-1
 License identifiers: spdx:LGPL-2.1
 
 

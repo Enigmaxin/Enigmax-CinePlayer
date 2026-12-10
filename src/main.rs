@@ -24,6 +24,7 @@ mod subtitle_clearance;
 mod subtitles;
 mod sync_probe;
 mod updater;
+mod ux;
 mod windows;
 use cineplayer_core::stereo::{Algorithm, Glasses, Layout, Output};
 use mpv::{ClientMessage, EndFile, Mpv};
@@ -425,6 +426,7 @@ type MenuActions = Vec<(u32, Action)>;
 fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, MenuActions), String> {
     let root = windows::Menu::new()?;
     root.item(1, "Abrir vídeo…\tCtrl+O", false)?;
+    ux::navigation(&root, s)?;
     root.item(2, "Añadir subtítulos…\tCtrl+S", false)?;
     disc_menu::add_menu(&root, s)?;
     root.separator();
@@ -503,6 +505,16 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
     root.item(52, "Ventana al tamaño original\t1", false)?;
     root.item(53, "Información de reproducción", false)?;
     root.item(54, "Ayuda\tF1", false)?;
+    root.submenu("Configuración", configuration_menu(s)?)?;
+    let about = windows::Menu::new()?;
+    about.label(APP_NAME_VERSION)?;
+    about.item(56, "Información del programa…", false)?;
+    about.item(57, "Buscar actualizaciones…", false)?;
+    root.submenu("Acerca de", about)?;
+    root.item(55, "Cerrar\tQ", false)?;
+    Ok((root, actions))
+}
+fn configuration_menu(s: &State) -> Result<windows::Menu, String> {
     let configuration = windows::Menu::new()?;
     let language = windows::Menu::new()?;
     for (index, (_, name)) in i18n::LANGUAGES.iter().enumerate() {
@@ -513,14 +525,17 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
         )?;
     }
     configuration.submenu("Idioma", language)?;
-    root.submenu("Configuración", configuration)?;
-    let about = windows::Menu::new()?;
-    about.label(APP_NAME_VERSION)?;
-    about.item(56, "Información del programa…", false)?;
-    about.item(57, "Buscar actualizaciones…", false)?;
-    root.submenu("Acerca de", about)?;
-    root.item(55, "Cerrar\tQ", false)?;
-    Ok((root, actions))
+    ux::configuration(&configuration, s)?;
+    for (id, label) in [
+        (8550, "Reproducción"),
+        (8551, "Imagen y calidad"),
+        (8552, "Audio"),
+        (8553, "Subtítulos"),
+        (8554, "Cambiar modo de visualización"),
+    ] {
+        configuration.item(id, label, false)?;
+    }
+    Ok(configuration)
 }
 fn menu(m: &Mpv, s: &State, remaining: bool) -> Result<Option<Action>, String> {
     let (root, mut actions) = build_menu(m, s, remaining)?;
@@ -712,6 +727,28 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             return Ok(());
         }
         Action::Id(id) => match id {
+            8550 => {
+                let menu = windows::Menu::new()?;
+                playback_features::menu(&menu, s)?;
+                let id = menu.show(m)?;
+                return action(m, s, Action::Id(id));
+            }
+            8551 => {
+                let menu = windows::Menu::new()?;
+                menu.submenu("Calidad / consumo", player::quality_menu(s)?)?;
+                menu.item(
+                    30,
+                    "Automático (HDR si Windows y pantalla lo permiten)",
+                    !s.hdr_sdr,
+                )?;
+                menu.item(31, "Convertir siempre a SDR", s.hdr_sdr)?;
+                let id = menu.show(m)?;
+                return action(m, s, Action::Id(id));
+            }
+            8552 => return choose_track(m, s, false),
+            8553 => return choose_track(m, s, true),
+            8554 => return player::choose_graphic_view(m, s),
+            ux::FIRST..=ux::LAST => return ux::action(m, s, id),
             7411 => return disc_menu::quick_menu(m, s),
             7403..=7410 => return disc_menu::navigate(m, s, id),
             1140..=1152 | 7100..=7107 | 7120..=7125 | 7140..=7142 => {
@@ -1020,10 +1057,8 @@ fn run() -> Result<(), String> {
         } else {
             player::load(&m, &mut state, path, None)?;
         }
-    } else if !probe && let Err(error) = state.begin_startup(&m) {
-        let _ = state.cancel_startup(&m);
-        let _ = m.set("pause", "no");
-        let _ = std::fs::write(dir.join("config/startup-error.txt"), error);
+    } else if !probe {
+        controls.idle_draw(&m)?;
     }
     let started = Instant::now();
     let play_seconds = std::env::var("ENIGMAX_PROBE_PLAY_SECONDS")
@@ -1342,6 +1377,7 @@ fn run() -> Result<(), String> {
             let result = match cmd.as_str() {
                 "controls-ready" => {
                     controls.ready();
+                    state.ux.configure(&m)?;
                     if probe && std::env::var_os("ENIGMAX_PROBE_CONTROLS").is_some() {
                         m.command(&["script-message-to", "enigmax_controls", "pin", "yes"])?;
                     }
@@ -1364,10 +1400,7 @@ fn run() -> Result<(), String> {
                             .and_then(|input| match input {
                                 controls::Input::None => Ok(()),
                                 controls::Input::DiscMenu => disc_menu::quick_menu(&m, &mut state),
-                                controls::Input::Info => {
-                                    info(&m, &state);
-                                    Ok(())
-                                }
+                                controls::Input::Info => ux::summary(&m, &state),
                                 controls::Input::Parallax => player::action(&m, &mut state, 1550),
                                 controls::Input::Swap => player::action(&m, &mut state, 1024),
                                 controls::Input::Audio => choose_track(&m, &mut state, false),
@@ -1427,7 +1460,39 @@ fn run() -> Result<(), String> {
                 "playback-health" => playback_features::screen_and_tracks(&m, &mut state, false),
                 "open" => open(&m, &mut state, false),
                 "idle-draw" => controls.idle_draw(&m),
-                "idle-click" => Ok(()),
+                "idle-click" => {
+                    let point = client_args
+                        .get(1)
+                        .and_then(|v| v.parse().ok())
+                        .zip(client_args.get(2).and_then(|v| v.parse().ok()));
+                    if let Some(id) = point.and_then(|(x, y)| controls.idle_hit(&m, x, y)) {
+                        action(&m, &mut state, Action::Id(id))
+                    } else {
+                        Ok(())
+                    }
+                }
+                "ux" => {
+                    if let Some(id) = client_args
+                        .get(1)
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|id| (ux::FIRST..=ux::LAST).contains(id))
+                    {
+                        action(&m, &mut state, Action::Id(id))
+                    } else {
+                        Ok(())
+                    }
+                }
+                "cancel-opening" => player::cancel_opening(&m, &mut state),
+                "queue-next" => {
+                    if !state.pending_load
+                        && m.get("eof-reached").as_deref() == Some("yes")
+                        && client_args.get(1) == m.get("path").as_ref()
+                    {
+                        ux::queue_next(&m, &mut state).map(|_| ())
+                    } else {
+                        Ok(())
+                    }
+                }
                 "startup-draw" => controls.startup_draw(&m, &state),
                 "startup-choice" => finish_startup(
                     &m,
@@ -1487,6 +1552,9 @@ fn run() -> Result<(), String> {
         state.restore_position(&m)?;
         if let Err(error) = state.remember_ready(&m) {
             let _ = std::fs::write(dir.join("config/last-video-error.txt"), error);
+        }
+        if let Err(error) = ux::loaded(&m, &mut state) {
+            runtime_error(&m, dir, "Historial", &error);
         }
         if let Err(error) = player::poll_detection(&m, &mut state) {
             if probe {

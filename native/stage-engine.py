@@ -36,6 +36,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--prefix", type=Path, required=True)
     p.add_argument("--msys", type=Path, required=True)
+    p.add_argument("--overlay", type=Path, help="Isolated sysroot of signature-verified package updates")
     p.add_argument("--bridge", type=Path, required=True)
     p.add_argument("--objdump", type=Path, required=True)
     p.add_argument("--destination", type=Path, required=True)
@@ -47,26 +48,36 @@ def main() -> None:
     system_bin = (args.msys / "ucrt64/bin").resolve()
     win_bin = Path(os.environ["SystemRoot"]) / "System32"
     module_map = {f.name.lower(): f for f in system_bin.glob("*.dll")}
+    if args.overlay:
+        overlay_bin = (args.overlay / "ucrt64/bin").resolve()
+        if not overlay_bin.is_dir():
+            raise ValueError("Package overlay is missing")
+        module_map.update({f.name.lower(): f for f in overlay_bin.glob("*.dll")})
     module_map.update({f.name.lower(): f for f in own_bin.glob("*.dll")})
     bridge = args.bridge.resolve()
     if not bridge.is_file():
         raise ValueError("MVC bridge is missing")
     module_map["cine_mvc.dll"] = bridge
     ownership: dict[str, dict] = {}
-    for desc in (args.msys / "var/lib/pacman/local").glob("*/desc"):
+    package_roots = [args.msys] + ([args.overlay] if args.overlay else [])
+    descriptions = [(base, desc) for base in package_roots for desc in (base / "var/lib/pacman/local").glob("*/desc")]
+    for package_root, desc in descriptions:
         data = fields(desc)
+        if "pgp" not in data.get("VALIDATION", []):
+            raise ValueError(f"Package was not signature-validated: {desc}")
         listing = desc.with_name("files")
         if not listing.is_file():
             continue
         for entry in fields(listing).get("FILES", []):
             if entry.startswith("ucrt64/bin/") and entry.lower().endswith(".dll"):
                 key = entry.rsplit("/", 1)[-1].lower()
-                if key in ownership:
+                if key in ownership and ownership[key]["root"] == package_root:
                     raise ValueError(f"Ambiguous DLL ownership: {key}")
                 ownership[key] = {
                     "package": data["NAME"][0], "version": data["VERSION"][0],
                     "base": data["BASE"][0], "licenses": data.get("LICENSE", []),
                     "files": fields(listing).get("FILES", []),
+                    "root": package_root,
                 }
     queue = deque(["libmpv-2.dll", "cine_mvc.dll"])
     seen: set[str] = set()
@@ -109,8 +120,8 @@ def main() -> None:
     (destination / "engine-manifest.json").write_text(json.dumps({
         "format": 1, "modules": [entry for _, entry in modules],
         "systemImports": sorted(system_imports),
-        "mpvCommit": "914a11c30c6a1710fe1f4333654696f2dfb3c3af",
-        "ffmpegCommit": "1e65c6cd5d3d2d12cbb374460dbf08bedf54772a",
+        "mpvCommit": "b0841e8c4d156b8403dc1876c4cbd9011eb583f3",
+        "ffmpegCommit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
     }, indent=2), encoding="utf-8")
     notices = []
     copied_notices: set[str] = set()
@@ -122,7 +133,7 @@ def main() -> None:
         for item in owner["files"]:
             if "/share/licenses/" not in item or item.endswith("/") or item in copied_notices:
                 continue
-            path = args.msys / item
+            path = owner["root"] / item
             if path.is_file() and path.stat().st_size < 2 * 1024 * 1024:
                 notices.append(f"\n--- {item} ---\n" + path.read_text(encoding="utf-8", errors="replace"))
                 copied_notices.add(item)

@@ -30,7 +30,9 @@ if($LASTEXITCODE -ne 0){throw 'Error al compilar la prueba de frecuencias'}
 if($LASTEXITCODE -ne 0){throw 'Error de selección y restauración de frecuencias'}
 $ff=[IO.Path]::GetFullPath($FfmpegDirectory)
 $edge=Join-Path $PSScriptRoot 'native\vendor\edge264-mvc'
-& make -C $edge OS=windows STATIC=yes BUILDTEST=no VARIANTS=x86-64-v2,x86-64-v3 'CFLAGS=-march=x86-64 -mtune=generic' -j4
+$edgeVersion=(Get-Content -LiteralPath (Join-Path $edge '.source-version') -Raw).Trim()
+if($edgeVersion -notmatch '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}$'){throw 'Invalid pinned MVC version'}
+& make -C $edge "GIT_VERSION=$edgeVersion" OS=windows STATIC=yes BUILDTEST=no VARIANTS=x86-64-v2,x86-64-v3 'CFLAGS=-march=x86-64 -mtune=generic' -j4
 if($LASTEXITCODE -ne 0){throw 'Error al compilar edge264-mvc'}
 $udf=Join-Path $PSScriptRoot 'native\vendor\libudfread\src'
 foreach($p in @("$ff\include\libavformat\avformat.h","$edge\libedge264mvc.a","$udf\udfread.c")){if(!(Test-Path -LiteralPath $p)){throw "Falta una dependencia nativa: $p"}}

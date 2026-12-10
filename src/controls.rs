@@ -397,6 +397,7 @@ pub struct Controls {
     title: String,
     startup_key: String,
     disc: bool,
+    large: bool,
 }
 impl Controls {
     /// A sparse strip covering both eye cursors uses mpv's highest bitmap ID.
@@ -483,20 +484,42 @@ impl Controls {
             .and_then(|v| v.parse::<i32>().ok())
             .unwrap_or(360)
             .clamp(100, 8192);
-        let mut c = Canvas::with_font(w, 64, (w / 30).clamp(16, 28))?;
+        let rows = crate::ux::home_geometry(w, h);
+        let first = rows.first().ok_or("Tamaño de inicio no válido")?.1;
+        let bottom = rows.last().unwrap().1;
+        let mut c = Canvas::with_font(
+            first.w,
+            bottom.y + bottom.h - first.y,
+            (h / 28).clamp(12, 28),
+        )?;
         unsafe { std::slice::from_raw_parts_mut(c.bits, (c.width * c.height * 4) as usize) }
             .fill(0);
-        c.centered(
-            Rect {
-                x: 16,
-                y: 0,
-                w: w - 32,
-                h: 64,
-            },
-            &crate::i18n::tr("Arrastra tu vídeo aquí"),
-        );
-        self.upload(m, 63, 0, (h - 64) / 2, &mut c)?;
+        for (id, mut r) in rows {
+            r.x -= first.x;
+            r.y -= first.y;
+            c.rounded(r, 8, [34, 38, 43, 245]);
+            c.centered(
+                r,
+                &crate::i18n::tr(match id {
+                    1 => "Abrir vídeo…",
+                    8502 => "Continuar último vídeo",
+                    _ => "Abrir recientes",
+                }),
+            );
+        }
+        self.upload(m, 63, first.x, first.y, &mut c)?;
         m.command(&["overlay-remove", "64"])
+    }
+    pub fn idle_hit(&self, m: &Mpv, x: f64, y: f64) -> Option<u32> {
+        if m.get("idle-active").as_deref() != Some("yes") {
+            return None;
+        }
+        let w = m.get("osd-width")?.parse().ok()?;
+        let h = m.get("osd-height")?.parse().ok()?;
+        crate::ux::home_geometry(w, h)
+            .into_iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(id, _)| id)
     }
     fn upload(&self, m: &Mpv, id: u32, x: i32, y: i32, c: &mut Canvas) -> Result<(), String> {
         let (w, h) = (c.width, c.height);
@@ -633,6 +656,11 @@ impl Controls {
         self.config.clear();
     }
     pub fn sync(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
+        if self.large != s.ux.large {
+            self.large = s.ux.large;
+            self.canvas = None;
+            self.last.clear();
+        }
         let disc = s.disc.worker && s.disc.native;
         if self.disc != disc {
             self.disc = disc;
@@ -719,7 +747,8 @@ impl Controls {
     }
     pub fn draw(&mut self, m: &Mpv, body: &str) -> Result<(), String> {
         let f = Frame::parse(body).ok_or("Estado de controles no válido")?;
-        let l = Layout::with_disc(f.w, f.h, self.disc).ok_or("Tamaño de controles no válido")?;
+        let l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+            .ok_or("Tamaño de controles no válido")?;
         crate::subtitle_clearance::controls(m, Some((&l, self.mode)))?;
         let hover = l.hit(self.mode, f.x, f.y);
         let progress = self
@@ -1077,7 +1106,8 @@ impl Controls {
     }
     pub fn input(&mut self, m: &Mpv, kind: &str, body: &str) -> Result<Input, String> {
         let f = Frame::parse(body).ok_or("Entrada de controles no válida")?;
-        let l = Layout::with_disc(f.w, f.h, self.disc).ok_or("Tamaño de controles no válido")?;
+        let l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+            .ok_or("Tamaño de controles no válido")?;
         match kind {
             "cancel" => {
                 self.drag = None;

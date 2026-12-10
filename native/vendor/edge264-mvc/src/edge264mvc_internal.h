@@ -510,6 +510,7 @@ typedef struct Edge264MvcContext {
 	int32_t CurrMbAddr;
 	int32_t mb_skip_run;
 	int8_t overrun; // the slice decoded past mb_bound before learning it, and is decoded again
+	int8_t stopped_on_claim; // the slice ended at a macroblock an older slice of its picture decoded
 	int16_t task_id;
 	int8_t currPic;
 	uint8_t *samples_mb[3]; // address of top-left byte of each plane in current macroblock
@@ -699,6 +700,10 @@ struct Edge264MvcDecoder {
 	int8_t currPic; // index of current incomplete frame, or -1
 	int8_t currPic_marked; // the last slice of currPic marked it as reference, even if it then discarded it
 	int8_t currPic_reference; // the first slice of currPic has nal_ref_idc != 0 (7.4.1.2.4)
+	int8_t currPic_mmco5; // a slice of currPic carried memory_management_control_operation 5
+	int8_t currPic_au_mmco5; // currPic is a dependent view whose base view carried memory_management_control_operation 5 (see unset_currPic)
+	int32_t mmco5_base_id; // 1 + FrameIds of the last base view that carried memory_management_control_operation 5, 0 for none
+	int32_t mmco5_base_poc; // its TopFieldOrderCnt before the operation reset it
 	int8_t basePic; // index of last base frame for cross-reference in MVC
 	int8_t currVp; // currPic, plus FIELD_ID for a bottom field picture
 	int8_t currField; // structure of currPic: 0 for a frame, 1 + bottom_field_flag for a field
@@ -715,16 +720,23 @@ struct Edge264MvcDecoder {
 	int32_t FrameNum; // value for the current incomplete frame, unaffected by mmco5
 	int32_t PrevRefFrameNum[2]; // one per view
 	int32_t idr_pic_id; // value for the last slice, used for detecting new frames
+	int32_t pic_parameter_set_id; // value for the last slice, used for detecting new frames
+	int32_t delta_pic_order_cnt_bottom; // value for the last slice (0 when absent), used for detecting new frames
 	int32_t delta_pic_order_cnt0; // value for the last slice, used for detecting new frames
+	int32_t delta_pic_order_cnt1; // value for the last slice (0 when absent), used for detecting new frames
 	int32_t prevPicOrderCnt[2]; // one per view
+	int32_t IdrFrameNum[2]; // per view, FrameNum of the IDR picture the order counts of types 1 and 2 count from, 0 after mmco=5
 	int32_t TopFieldOrderCnt; // value for the current incomplete frame, unaffected by mmco5
 	int32_t BottomFieldOrderCnt;
-	Edge264MvcSeqParameterSet sps;
-	Edge264MvcSeqParameterSet ssps;
+	Edge264MvcSeqParameterSet sps; // the active SPS, with the limits of the MVC streams (see parse_seq_parameter_set)
+	Edge264MvcSeqParameterSet ssps; // the active subset SPS, whose presence makes the sequence an MVC one
+	// from stored_sps to HavePrevOutputPoc: kept across an end of sequence (see clear_decoder)
+	Edge264MvcSeqParameterSet stored_sps; // the last SPS as received
+	Edge264MvcSeqParameterSet stored_ssps; // the last subset SPS as received, activated by the next dependent view
+	Edge264MvcPicParameterSet PPS[256]; // every pic_parameter_set_id (7.4.2.2)
 	int64_t OutputPocBase[2];
 	int64_t PrevOutputUnwrapped[2]; // previous exported DisplayPoc per view, kept strictly increasing (see edge264mvc_unwrap_output_poc)
 	int8_t HavePrevOutputPoc[2];
-	Edge264MvcPicParameterSet PPS[256]; // every pic_parameter_set_id (7.4.2.2)
 	
 	// frame buffer as a Structure Of Arrays
 	FrameMask short_term_frames; // bitfield for indices of short-term or non-existing frame/view references for current view
@@ -733,6 +745,7 @@ struct Edge264MvcDecoder {
 	FrameMask output_frames; // bitfield for frames that are owned by the caller after get_frame and not yet returned
 	FrameMask non_base_frames; // bitfield for frames that are non-base views in MVC
 	FrameMask leading_frames; // bitfield for frames displayed before the non-IDR picture decoding resumed at, decoded but never output
+	FrameMask unpaired_frames; // base views that had no dependent view parsed when the next base view started, output alone (see get_frame)
 	FrameMask prev_short_term_frames; // state of short_term_frames for both views before current frame
 	FrameMask prev_long_term_frames; // state of long_term_frames for both views before current frame
 	FrameMask field_frames; // slots holding field pictures rather than a frame (interlaced)
@@ -742,8 +755,10 @@ struct Edge264MvcDecoder {
 	int32_t FrameNums[MAX_FRAMES]; // signed to be used along FieldOrderCnt in initial reference ordering
 	int32_t FrameIds[MAX_FRAMES]; // unique identifiers for each frame, incremented in decoding order
 	int32_t DispOrder[MAX_FRAMES]; // monotonic display-order rank, assigned when a frame is bumped for output (see next_dispnum)
-	int32_t AuBaseIds[2][MAX_FRAMES]; // 1 + FrameIds of the base views parsed right before and after each dependent view, 0 for none (see same_access_unit)
+	int32_t AuBaseIds[2][MAX_FRAMES]; // 1 + FrameIds of the base views parsed right before and after each dependent view, 0 for none, -1 when the one before shares its POC (see same_access_unit)
+	int32_t ConcealIds[MAX_FRAMES]; // 1 + FrameIds of the reference each frame is concealed from, 0 for none (see conceal_frame)
 	int32_t lastBaseId; // 1 + FrameId of the last base view parsed, 0 for none
+	int32_t lastBasePoc; // its TopFieldOrderCnt
 	int8_t get_frame_queue[2][QUEUE_SIZE]; // FIFO with insertion at 0 for both views, and empty slots having value -1
 	int8_t LongTermFrameIdx[MAX_FRAMES];
 	int8_t prev_LongTermFrameIdx[MAX_FRAMES]; // state of LongTermFrameIdx before current frame

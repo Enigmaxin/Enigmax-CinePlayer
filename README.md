@@ -1,4 +1,49 @@
-# Enigmax CinePlayer 1.0.9 — Windows 11 x64
+# Enigmax CinePlayer 1.1.0 — Windows 11 x64
+
+## Experiencia de usuario de la entrega 1.1
+
+- Al abrir sin archivo se muestra una pantalla de Abrir, Continuar último vídeo,
+  y Recientes. Configuración sigue disponible en el menú principal. El último vídeo ya no se carga antes de elegirlo.
+- Navegación reúne recientes, tiempo de destino con controles de horas/minutos/
+  segundos, volver al salto anterior, marcadores y una cola sencilla sin miniaturas.
+  La cola y su avance automático son de la sesión, desactivados por defecto.
+  No se avanza automáticamente desde una sesión de menús Blu-ray.
+- Configuración reúne accesos a reproducción, imagen/calidad, audio, subtítulos,
+  visualización 3D, idioma y presentación de controles. Se conservan los accesos
+  habituales de los menús y la barra. El selector gráfico se puede recuperar con
+  Cambiar modo de visualización; muestra el formato y modo actual.
+- Los paneles visuales indican el alcance del guardado, ofrecen Deshacer el último
+  ajuste sin cerrar y Cancelar ajustes para recuperar los valores al abrir el panel.
+  Escape/clic fuera cierran conservando los cambios confirmados. Los arrastres no
+  confirmados se recuperan. Ctrl+Z deshace el último ajuste visual compatible de la
+  misma reproducción; no deshace cambios de archivo, pista ni modo 3D.
+- Controles grandes, visibilidad fija o tiempo de ocultación de 450/1000/2000/4000 ms.
+  Los cuatro atajos adicionales (recientes, tiempo, deshacer y marcador) pueden
+  reasignarse a teclas permitidas. Se conservan Escape y los controles esenciales.
+- Durante la preparación en segundo plano se indica la etapa, con Escape para
+  cancelar. No se inventan porcentajes. La validación inicial síncrona de una ruta
+  o cabecera no se convierte en una operación cancelable por esta función.
+- Recuperación de reproducción ofrece reintentar, abrir otro vídeo y, en sesiones
+  nativas de disco, reproducción directa. No detecta universalmente un BD-J bloqueado
+  ni obliga a terminar un menú estático legítimo.
+- Audio/Subs identifica los indicadores declarados de forzados, comentarios,
+  audiodescripción y discapacidad auditiva. El botón de información ofrece un
+  resumen y acceso a los detalles técnicos existentes; no inventa datos ausentes.
+- Recientes y marcadores tienen límites de entradas y tamaño. Los marcadores de
+  discos requieren reproducción directa: no se restaura un estado Java BD-J.
+  Se respetan las limitaciones conocidas de búsqueda/reanudación ISO.
+- Textos nuevos traducidos en los nueve idiomas. No se añaden motores, servicios,
+  análisis de imágenes ni miniaturas. El renderizado y el audio mantienen sus rutas.
+
+Se mantiene la pregunta de menú o película en cada apertura de Blu-ray/UHD,
+sin recuerdo por disco. No se incorpora descifrado ni menús Blu-ray 3D.
+La incidencia de reanudación ISO 123,5 → 125,792 s sigue pendiente; esta entrega
+no activa la mitigación experimental ni la presenta como corregida.
+
+La versión técnica 1.1.0 corresponde a la entrega 1.1. Entrega local sin instalador;
+no se publica en GitHub hasta recibir una petición expresa.
+
+## Funciones anteriores conservadas
 
 ## Acceso rápido al menú del disco
 

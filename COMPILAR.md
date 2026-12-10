@@ -1,4 +1,4 @@
-# Compilar Enigmax CinePlayer 1.0.8
+# Compilar Enigmax CinePlayer 1.1.0
 
 El repositorio contiene el programa y puente MVC/UDF. Los dos ZIP adicionales de FUENTES.md contienen las instantáneas y dependencias del motor, sus recetas y las fuentes Cargo. No contienen películas ni ajustes personales.
 
@@ -43,3 +43,5 @@ La instantánea mpv incluida contiene el parche nativo documentado en native/mpv
 Después de generate-fixtures.ps1, ejecutar python verificacion/tests/generate-stereo-subs.py --ffmpeg RUTA_A_FFMPEG.exe para generar las muestras originales PGS/SRT/ASS y el título MKV de prueba. Las mediciones de profundidad se ejecutan con cargo test; no requieren películas del usuario.
 
 package-sources.py admite --reuse-dependencies y --reuse-sha256 para reutilizar por renombrado un paquete de dependencias sin cambios, tras verificar hash, manifiesto y CRC; evita duplicar temporalmente más de un GiB.
+
+La revisión del 10/12/2026 usa dav1d 1.5.5, Expat 2.11.0 y Pango 1.59.0. Para reproducir la distribución, usar esas versiones exactas desde sus recetas/fuentes y el inventario engine-manifest.txt. stage-engine.py admite --overlay para resolver primero un sysroot de paquetes firmados (ucrt64/bin y var/lib/pacman/local), antes del entorno MSYS2 base. La procedencia y las firmas deben verificarse antes de preparar ese sysroot; el script no descarga ni instala paquetes. El puente fija la versión MVC desde native/vendor/edge264-mvc/.source-version.

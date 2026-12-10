@@ -896,10 +896,11 @@ fn show_sized(
     }
 }
 fn toolbar_layout(m: &Mpv, w: i32, h: i32) -> Option<Layout> {
-    Layout::with_disc(
+    Layout::with_preferences(
         w,
         h,
         m.user_data("user-data/enigmax-disc-session").as_deref() == Some("yes"),
+        m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes"),
     )
 }
 fn track_identity(m: &Mpv) -> Vec<(String, u64)> {

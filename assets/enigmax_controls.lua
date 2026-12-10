@@ -1,6 +1,7 @@
 -- Enigmax CinePlayer: input/timing for the bounded native stereo control panel.
 -- Rendering and hit testing share one Rust layout; no subtitle track is changed.
 local mp = require 'mp'
+local utils = require 'mp.utils'
 local options={client='main',nohud=false}
 require('mp.options').read_options(options,'enigmax')
 local target=options.client
@@ -81,6 +82,7 @@ local health_timer=mp.add_periodic_timer(2,function()
 end)
 health_timer:kill()
 local visible, dragging, pinned = false, false, false
+local hide_delay,large_controls=0.45,false
 local popup_open = false
 local modal_target
 local volume_until, volume_feedback = 0, 0
@@ -141,7 +143,7 @@ local function payload()
         mp.get_property_bool('pause',false) and 1 or 0,mp.get_property_bool('mute',false) and 1 or 0,mp.get_time()<volume_until and volume_feedback or 0}, '|')
 end
 local function panel_areas(w,h)
-    local ph = math.min(h, math.max(88, math.min(160, math.floor(h*0.1+0.5))))
+    local ph = math.min(h, math.max(large_controls and 120 or 88, math.min(large_controls and 216 or 160, math.floor(h*(large_controls and 0.135 or 0.1)+0.5))))
     if projection == 'framepack' then
         local scale=math.min(w/1920,h/2205)
         local width=math.max(1,math.floor(1920*scale+1e-7))
@@ -234,7 +236,7 @@ end
 timer=mp.add_periodic_timer(0.1,function()
     if pinned or dragging or over_controls() then outside_since=nil;paint(false);return end
     outside_since=outside_since or mp.get_time()
-    if mp.get_time()-outside_since>=0.45 then mouse_suppressed=true;hide() else paint(false) end
+    if mp.get_time()-outside_since>=hide_delay then mouse_suppressed=true;hide() else paint(false) end
 end)
 timer:kill()
 mp.set_key_bindings({
@@ -379,6 +381,36 @@ mp.set_key_bindings({
     {'ENTER',function()mp.commandv('script-message-to',target,'startup-choice','continue')end},
 },'enigmax_startup','force')
 mp.disable_key_bindings('enigmax_startup')
+mp.set_key_bindings({{'ESC',function()mp.commandv('script-message-to',target,'cancel-opening')end}},'enigmax_opening','force')
+mp.disable_key_bindings('enigmax_opening')
+mp.observe_property('user-data/enigmax-opening','native',function(_,v)
+    if v=='yes' then mp.enable_key_bindings('enigmax_opening') else mp.disable_key_bindings('enigmax_opening') end
+end)
+local ux_keys={}
+for _,pair in ipairs({{'Ctrl+r','8501'},{'Ctrl+g','8510'},{'Ctrl+z','8506'},{'Ctrl+b','8512'}}) do
+    local id=pair[2]
+    ux_keys[#ux_keys+1]={pair[1],function()if not popup_open and not disc_menu() then mp.commandv('script-message-to',target,'ux',id)end end}
+end
+mp.set_key_bindings(ux_keys,'enigmax_ux','force')
+mp.register_script_message('experience',function(body)
+    local settings=utils.parse_json(body)
+    if not settings then return end
+    hide_delay=tonumber(settings.hide) or 0.45
+    large_controls=settings.large==true
+    pinned=settings.pinned==true
+    if type(settings.keys)=='table' and #settings.keys==4 then
+        local bindings={}
+        for i,id in ipairs({'8501','8510','8506','8512'}) do
+            local action=id
+            bindings[#bindings+1]={settings.keys[i],function()if not popup_open and not disc_menu() then mp.commandv('script-message-to',target,'ux',action)end end}
+        end
+        mp.set_key_bindings(bindings,'enigmax_ux','force')
+    end
+    if settings.shortcuts then mp.enable_key_bindings('enigmax_ux') else mp.disable_key_bindings('enigmax_ux') end
+    previous='';areas()
+    if pinned then show();paint(true) elseif visible then timer:resume();paint(true) end
+end)
+mp.observe_property('eof-reached','bool',function(_,v)if v then mp.commandv('script-message-to',target,'queue-next',mp.get_property('path',''))end end)
 mp.observe_property('user-data/enigmax-startup','native',function(_,value)
     startup_choice=value=='yes'
     if startup_choice then hide();mp.enable_key_bindings('enigmax_startup');mp.commandv('script-message-to',target,'startup-draw')

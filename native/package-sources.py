@@ -106,7 +106,7 @@ def main() -> None:
                 archive.write(path, 'fuentes/EnigmaxCinePlayer/'+rel.as_posix())
         changed_mpv = set(subprocess.check_output([str(args.git), '-C', str(args.pinned/'mpv'),
             'diff', '--name-only', 'HEAD', '--'], text=True).splitlines())
-        for name, sha in (('mpv','914a11c30c6a1710fe1f4333654696f2dfb3c3af'),('ffmpeg','1e65c6cd5d3d2d12cbb374460dbf08bedf54772a')):
+        for name, sha in (('mpv','b0841e8c4d156b8403dc1876c4cbd9011eb583f3'),('ffmpeg','74e4393595cf2b5857f0da925c4e0dd74ea306e5')):
             if subprocess.check_output([str(args.git),'--git-dir='+str((args.pinned/name/'.git').resolve()),'rev-parse','HEAD'],text=True).strip()!=sha:
                 raise ValueError('Pinned checkout changed')
             data = subprocess.check_output([str(args.git),'-C',str((args.pinned/name).resolve()),'archive','--format=tar',sha])

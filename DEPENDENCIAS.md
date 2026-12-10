@@ -1,18 +1,18 @@
-# Dependencias de Enigmax CinePlayer 1.0.9
+# Dependencias de Enigmax CinePlayer 1.1.0
 
-1.0.9 reutiliza los componentes y revisiones del motor de 1.0.8. El acceso rápido a la navegación usa la sesión existente de libmpv/libbluray; no añade otro decodificador, VM, biblioteca ni renderizador.
+1.1.0 reutiliza los componentes y revisiones del motor de 1.0.8. El acceso rápido a la navegación usa la sesión existente de libmpv/libbluray; no añade otro decodificador, VM, biblioteca ni renderizador.
 
 1.0.8 añade exclusivamente para navegación de discos 2D/UHD un JRE privado Eclipse Temurin 17.0.21.1+2 (Windows x64, HotSpot) y los JAR libbluray-j2se-1.5.0 y libbluray-awt-j2se-1.5.0. Se compilan desde la fuente libbluray 1.5.0 usando build-bdj.ps1, con una corrección de URI en BDJClassLoader para rutas Windows con espacios/#/Unicode. No se recompilan ni sustituyen las DLL de mpv/FFmpeg/libbluray. Los avisos y licencias originales de Java se conservan en runtime/java/legal; la procedencia y hashes están en licencias/bdj-runtime.txt. La VM se crea únicamente si el disco necesita BD-J. Se libera junto con el proceso de navegación al salir de la sesión.
 
 Código propio GPL-3.0-or-later. Rust 1.99.1 GNU x64 y w64devkit 2.10.1/GCC 16.2.0 para el ejecutable y puente; MSYS2 UCRT64/GCC 16.2.0, Meson 1.12.1 y Ninja 1.13.2 para el motor. No se requieren para ejecutar.
 
-- mpv 914a11c30c6a1710fe1f4333654696f2dfb3c3af: compilación propia compartida con Lua 5.1, D3D11, WASAPI, libass, libplacebo, Blu-ray y gestión de color. JavaScript, VapourSynth y SMTC no se habilitan.
-- FFmpeg 1e65c6cd5d3d2d12cbb374460dbf08bedf54772a: compilación propia GPL v3 compartida. Motor y puente utilizan el mismo conjunto FFmpeg, sin otro FFmpeg estático dentro de libmpv. D3D11VA/D3D12VA/DXVA2 y selección de CPU en ejecución. Argumentos completos en native/build-engine.sh. Whisper y libmysofa no se habilitan.
+- mpv 0.42.0, b0841e8c4d156b8403dc1876c4cbd9011eb583f3: compilación propia compartida con Lua 5.1, D3D11, WASAPI, libass, libplacebo, Blu-ray y gestión de color. JavaScript, VapourSynth y SMTC no se habilitan.
+- FFmpeg 9.1, 74e4393595cf2b5857f0da925c4e0dd74ea306e5: compilación propia GPL v3 compartida. Motor y puente utilizan el mismo conjunto FFmpeg, sin otro FFmpeg estático dentro de libmpv. D3D11VA/D3D12VA/DXVA2 y selección de CPU en ejecución. Argumentos completos en native/build-engine.sh. Whisper y libmysofa no se habilitan.
 - Otras DLL: paquetes UCRT64 de MSYS2, con versiones fijadas y binarios validados mediante PGP por pacman. Se distribuye la clausura de importaciones PE de 125 DLL, excluyendo las DLL del sistema Windows. Versiones, paquetes propietarios y hashes en licencias/engine-manifest.txt; avisos y textos en licencias/third-party-runtime.txt y las licencias individuales.
-- edge264-mvc API 2, fuentes BSD conservadas en native/vendor. Base x86-64 y variantes x86-64-v2/v3 seleccionadas en ejecución. Cuatro hilos para el puente. libudfread LGPL 2.1+, fuentes conservadas en native/vendor. La ISO se abre en lectura.
+- edge264-mvc v2026.12.04 (b37abb3a3012496ee89dfcf515cb400a16c067c6), API 2, fuentes BSD conservadas en native/vendor. Base x86-64 y variantes x86-64-v2/v3 seleccionadas en ejecución. Cuatro hilos para el puente. libudfread LGPL 2.1+, fuentes conservadas en native/vendor. La ISO se abre en lectura.
 - Actualizador: semver, serde_json y tempfile, con dependencias fijadas en Cargo.lock. PowerShell 5.1, .NET y Windows Forms del sistema realizan la consulta HTTPS y el auxiliar. No hay servicio ni runtime asíncrono residente.
 
-Las revisiones de mpv y FFmpeg se comprobaron contra Git antes de compilar. Se verificó la diferencia CRLF/LF del checkout Windows sin cambios de contenido. El identificador mpv puede contener «dirty» por esos finales de línea; no corresponde a un parche del motor.
+Las revisiones de mpv y FFmpeg se comprobaron contra Git antes de compilar. Se verificó la diferencia CRLF/LF del checkout Windows sin cambios de contenido. El identificador mpv puede contener «dirty» por el parche local de subtítulos estéreo, conservado y verificado.
 
 Los archivos fuente MSYS2 proceden del repositorio oficial. El SHA de cada PKGBUILD se contrastó con BUILDINFO del paquete binario validado con PGP. Los archivos fuente no se presentan como firmados individualmente: el inventario registra URL y SHA-256. Las recetas, parches, instantáneas y fuentes Cargo se incluyen en los paquetes adicionales de la misma release: FUENTES.md. No se afirma una reconstrucción bit a bit ni una auditoría jurídica independiente.
 
@@ -45,3 +45,5 @@ Los coeficientes Dubois siguen la referencia stereo3d de FFmpeg. ASS 3D utiliza 
 0.2.21 mantiene mpv/FFmpeg y dependencias Cargo. Recompila el puente cine_mvc.dll para IO cancelable Windows y consulta explícita de metadatos; conserva la estructura EC_Info histórica. No añade DLL de terceros.
 
 0.2.24 actualiza mpv y FFmpeg dentro de la rama mantenida 9.0, conservando el parche propio de subtítulos 3D. Incorpora libarchive 3.8.11-1, FriBidi 1.0.18-1 y libjpeg-turbo 3.2.1-1 desde paquetes oficiales MSYS2 validados con PGP. No cambia libplacebo, libass ni el decodificador MVC. Las revisiones actuales y la evidencia de pruebas están en el inventario y VERIFICACION_0.2.24.md.
+
+Revisión del 10/12/2026, sin cambiar 1.1.0: etiquetas estables mpv 0.42.0 y FFmpeg 9.1, edge264-mvc v2026.12.04, dav1d 1.5.5-1, Expat 2.11.0-1 y Pango 1.59.0-1. dav1d, Expat y Pango proceden de paquetes oficiales firmados, preparados en un sysroot aislado, sin actualizar parcialmente las herramientas MSYS2. Sus exportaciones anteriores se conservan. libplacebo 7.387.0, libass 0.17.5, libbluray 1.5.0 y el JRE se mantienen. El listado de otras actualizaciones disponibles y las verificaciones están en el informe de esta revisión; no se sustituyen bibliotecas por cambios de número sin comprobar su necesidad.

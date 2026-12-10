@@ -518,34 +518,82 @@ pub(crate) fn visual_panel(
     entries: impl Fn(&Mpv, &State) -> Result<Vec<crate::popup::Entry>, String>,
     mut change: impl FnMut(&Mpv, &mut State, u32) -> Result<(), String>,
 ) -> Result<u32, String> {
+    let original = crate::ux::Snapshot::capture(s);
+    let panel_entries = |m: &Mpv, s: &State| -> Result<Vec<crate::popup::Entry>, String> {
+        let mut rows = entries(m, s)?;
+        rows.push(crate::popup::Entry::action(
+            crate::ux::UNDO,
+            "Deshacer último ajuste visual".into(),
+        ));
+        rows.push(crate::popup::Entry::action(
+            crate::ux::CANCEL,
+            "Cancelar ajustes".into(),
+        ));
+        let mut scope = crate::popup::Entry::action(
+            0,
+            if title.starts_with("Paralaje") {
+                "Solo esta reproducción; se restablece al abrir otro archivo"
+            } else {
+                "Guardado automático para próximas sesiones"
+            }
+            .into(),
+        );
+        scope.enabled = false;
+        rows.insert(0, scope);
+        Ok(rows)
+    };
     let mut saved = (s.prefs.clone(), s.features.prefs.clone());
+    let mut saved_parallax = s.parallax;
+    let mut committed = original.clone();
     let mut last_preview: Option<Instant> = None;
     let result =
-        crate::popup::show_adjustment_panel(m, title, entries(m, s)?, &mut |id, commit| {
+        crate::popup::show_adjustment_panel(m, title, panel_entries(m, s)?, &mut |id, commit| {
+            if id == crate::ux::CANCEL {
+                return Ok(vec![]);
+            }
+            if id == crate::ux::UNDO {
+                if let Some(previous) = s.ux.undo.take() {
+                    previous.restore(m, s)?;
+                }
+                saved = (s.prefs.clone(), s.features.prefs.clone());
+                saved_parallax = s.parallax;
+                committed = crate::ux::Snapshot::capture(s);
+                return panel_entries(m, s);
+            }
             if !commit && last_preview.is_some_and(|t| t.elapsed() < preview_interval) {
-                return entries(m, s);
+                return panel_entries(m, s);
             }
             let automatic = std::mem::replace(&mut s.automatic, false);
             let changed = change(m, s, id);
             s.automatic = automatic;
             changed?;
             if commit {
-                if s.prefs != saved.0 || s.features.prefs != saved.1 {
+                if s.prefs != saved.0 || s.features.prefs != saved.1 || s.parallax != saved_parallax
+                {
                     s.save_visual()?;
+                    s.ux.undo = Some(committed.clone());
+                    committed = crate::ux::Snapshot::capture(s);
                     saved = (s.prefs.clone(), s.features.prefs.clone());
+                    saved_parallax = s.parallax;
                 }
                 last_preview = None;
             } else {
                 last_preview = Some(Instant::now());
             }
-            entries(m, s)
+            panel_entries(m, s)
         });
-    if s.prefs != saved.0 || s.features.prefs != saved.1 {
+    if result.as_ref().is_ok_and(|id| *id == crate::ux::CANCEL) {
+        original.restore(m, s)?;
+        s.ux.undo = None;
+        return Ok(0);
+    }
+    if s.prefs != saved.0 || s.features.prefs != saved.1 || s.parallax != saved_parallax {
         if s.prefs.sub_pos != saved.0.sub_pos {
             crate::subtitle_clearance::set_position(m, saved.0.sub_pos as f64)?;
         }
         s.prefs = saved.0;
         s.features.prefs = saved.1;
+        s.parallax = saved_parallax;
         s.features.apply(m, s.passthrough)?;
         crate::player::apply(m, s)?;
     }

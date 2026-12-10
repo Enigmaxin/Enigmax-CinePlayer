@@ -5,7 +5,7 @@ fn now_stamp() -> u64 {
         .as_nanos()
         .min(u64::MAX as u128) as u64
 }
-fn state_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+pub(crate) fn state_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -32,6 +32,7 @@ struct Opening {
     history_asked: bool,
 }
 pub struct State {
+    pub ux: crate::ux::Ux,
     pub disc: crate::disc_menu::Session,
     pub features: crate::playback_features::Features,
     window_restore: Option<(windows::WindowPlacement, std::time::Instant)>,
@@ -102,7 +103,8 @@ impl State {
         }
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         let source = value["path"].as_str()?;
-        (source.len() <= 32768 && Path::new(source).is_file()).then(|| source.to_owned())
+        (source.len() <= 32768 && (Path::new(source).is_file() || Path::new(source).is_dir()))
+            .then(|| source.to_owned())
     }
     pub fn remember_last(&self) -> Result<(), String> {
         if !self.automatic {
@@ -254,6 +256,11 @@ impl State {
         features.restore_visual(&mut prefs);
         Self {
             features,
+            ux: if probe {
+                Default::default()
+            } else {
+                crate::ux::Ux::load(dir)
+            },
             disc: Default::default(),
             loader: None,
             opening: None,
@@ -777,7 +784,22 @@ fn begin_loading(
         startup: false,
         history_asked: false,
     });
-    m.command(&["show-text", "Abriendo vídeo…", "2000"])?;
+    let label = match kind {
+        mvc::Kind::Menu | mvc::Kind::Titles => "Leyendo estructura del disco…",
+        mvc::Kind::MenuRuntime => "Iniciando menú del disco…",
+        mvc::Kind::Mvc => "Preparando vídeo MVC…",
+        mvc::Kind::Disc => "Abriendo vídeo…",
+    };
+    m.set("user-data/enigmax-opening", "yes")?;
+    m.command(&[
+        "show-text",
+        &format!(
+            "{}\n{}",
+            crate::i18n::tr(label),
+            crate::i18n::tr("Escape: cancelar apertura")
+        ),
+        "30000",
+    ])?;
     Ok(())
 }
 pub fn loading(s: &State) -> bool {
@@ -790,6 +812,20 @@ pub fn cancel_loading(s: &mut State) {
     s.opening = None;
     s.loading_rollback = None;
 }
+pub fn cancel_opening(m: &Mpv, s: &mut State) -> Result<(), String> {
+    if !loading(s) {
+        return Ok(());
+    }
+    let old = s.loading_rollback.take();
+    cancel_loading(s);
+    if let Some(old) = old {
+        s.prefs = old;
+        s.applied = None;
+        apply(m, s)?;
+    }
+    m.set("user-data/enigmax-opening", "no")?;
+    m.command(&["show-text", &crate::i18n::tr("Apertura cancelada"), "1500"])
+}
 pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
     loop {
         let result = s.loader.as_mut().and_then(|l| l.poll());
@@ -800,6 +836,8 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
             continue;
         }
         let task = s.opening.take().unwrap();
+        m.set("user-data/enigmax-opening", "no")?;
+        m.command(&["show-text", "", "0"])?;
         if let Some(loader) = &mut s.loader {
             loader.completed();
         }
@@ -1859,12 +1897,21 @@ pub fn ask_view(m: &Mpv, s: &mut State) -> Result<(), String> {
 }
 fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
     use crate::cinema_dialog::{self, Choice};
+    let active = match (s.prefs.output, s.prefs.delivery) {
+        (Output::Original, stereo::Delivery::Anamorphic) => "SBS Anamórfico",
+        (Output::Original, stereo::Delivery::FramePack) => "Frame Packing",
+        (Output::Original, _) => "3D Original",
+        _ => s.prefs.output.label(),
+    };
     cinema_dialog::show(
         m,
         "¿Cómo quieres reproducirlo?",
         &format!(
-            "Formato detectado: {} · Pulsa un modo para reproducir",
-            crate::i18n::tr(layout_label(s.input_layout(m)))
+            "{}: {} · {}: {}",
+            crate::i18n::tr("Formato detectado"),
+            crate::i18n::tr(layout_label(s.input_layout(m))),
+            crate::i18n::tr("Modo actual"),
+            crate::i18n::tr(active)
         ),
         &[
             Choice {
@@ -1946,12 +1993,21 @@ fn choose_glasses(m: &Mpv, native: bool) -> Result<u32, String> {
 }
 /// Reopen the visual flow during playback, retaining pause and previous mode on cancel.
 pub fn choose_view(m: &Mpv, s: &mut State) -> Result<(), String> {
-    m.set("user-data/enigmax-toolbar-popup", "yes")?;
+    choose_view_flow(m, s, false)
+}
+pub fn choose_graphic_view(m: &Mpv, s: &mut State) -> Result<(), String> {
+    choose_view_flow(m, s, true)
+}
+fn choose_view_flow(m: &Mpv, s: &mut State, graphic: bool) -> Result<(), String> {
+    m.set(
+        "user-data/enigmax-toolbar-popup",
+        if graphic { "no" } else { "yes" },
+    )?;
     let paused = m.get("pause").unwrap_or_else(|| "no".into());
     m.set("pause", "yes")?;
     let result = (|| {
         loop {
-            let id = view_dialog(m, s, false)?;
+            let id = view_dialog(m, s, graphic)?;
             if id == 1232 {
                 let format = layout_menu(s)?.show(m)?;
                 if format != 0 {
@@ -1967,7 +2023,7 @@ pub fn choose_view(m: &Mpv, s: &mut State) -> Result<(), String> {
                 return action(m, s, option);
             }
             let id = if id == 1230 {
-                choose_glasses(m, false)?
+                choose_glasses(m, graphic)?
             } else {
                 id
             };

@@ -18,7 +18,7 @@ index 6cdbea5..6fcfd8a 100644
      struct m_config_shadow *config;
      struct mp_client_api *client_api;
 diff --git a/options/options.c b/options/options.c
-index 68e121d..bd28d9e 100644
+index a432414..8ada2c5 100644
 --- a/options/options.c
 +++ b/options/options.c
 @@ -421,6 +421,11 @@ const struct m_sub_options mp_subtitle_shared_sub_opts = {
@@ -59,7 +59,7 @@ index 1f8e7cb..41f2bd1 100644
      bool osd_scale_by_window;
      struct m_color osd_selected_color;
 diff --git a/player/command.c b/player/command.c
-index 966cce3..829155c 100644
+index 981fe47..520ad50 100644
 --- a/player/command.c
 +++ b/player/command.c
 @@ -40,6 +40,7 @@
@@ -326,7 +326,7 @@ index 883dccd..76946c9 100644
      part->num_vertices = 0;
  
 diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
-index 814dee0..ee723bc 100644
+index 6122e51..3ac2197 100644
 --- a/video/out/gpu/video.c
 +++ b/video/out/gpu/video.c
 @@ -27,6 +27,7 @@
@@ -363,7 +363,7 @@ index 814dee0..ee723bc 100644
  
          switch (param->type) {
          case GL_USER_SHADER_PARAM_FLOAT:
-@@ -3549,6 +3553,11 @@ void gl_video_render_frame(struct gl_video *p, struct vo_frame *frame,
+@@ -3550,6 +3554,11 @@ void gl_video_render_frame(struct gl_video *p, struct vo_frame *frame,
                             const struct ra_fbo *fbo, int flags)
  {
      gl_video_update_options(p);

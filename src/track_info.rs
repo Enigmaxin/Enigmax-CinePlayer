@@ -107,7 +107,27 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
     } else {
         String::new()
     };
-    format!("{heading}\n{codec}{channels}")
+    let flags = [
+        ("forced", "Forzados"),
+        ("commentary", "Comentarios"),
+        (
+            "hearing-impaired",
+            "Para personas con discapacidad auditiva",
+        ),
+        ("visual-impaired", "Audiodescripción"),
+    ]
+    .into_iter()
+    .filter(|(k, _)| row[*k] == true)
+    .map(|(_, label)| translate(label))
+    .collect::<Vec<_>>();
+    format!(
+        "{heading}\n{codec}{channels}{}",
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", flags.join(" · "))
+        }
+    )
 }
 #[cfg(test)]
 mod tests {

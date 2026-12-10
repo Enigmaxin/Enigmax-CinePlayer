@@ -35,6 +35,6 @@ Las versiones antiguas cuyo actualizador solo admite Setup necesitan descargar y
 La primera migración desde 0.2.7 a este nuevo motor debe hacerse descargando el ZIP completo: su validador anterior no admite todos los nombres de DLL nuevos. Las versiones 0.2.8 en adelante admiten el conjunto compartido.
 
 
-## Entrega 1.0.9
+## Entrega 1.1.0
 
 La estructura del paquete y las reglas de actualización se mantienen compatibles con 1.0.8. Desde 1.0.7 o anteriores sigue siendo necesaria la actualización manual completa, conservando config.

@@ -3,8 +3,8 @@
   "modules": [
     {
       "path": "libmpv-2.dll",
-      "bytes": 3768646,
-      "sha256": "af23ecb87063eb4e4e4bcfa165c1fd9262948e7ce31aae96bce9f4ea3cd7722e",
+      "bytes": 3770829,
+      "sha256": "9d3ffd43616e432680e3cf3a7fe6f1bf20ddb1546dac2b7335c91e9d3b69ee36",
       "imports": [
         "avcodec-63.dll",
         "avdevice-63.dll",
@@ -63,8 +63,8 @@
     },
     {
       "path": "runtime/cine_mvc.dll",
-      "bytes": 1396872,
-      "sha256": "999f82a2d949f3457e2531ba2ab13356355b5222109d6130dba0872a9e1ef25c",
+      "bytes": 1415076,
+      "sha256": "ebc95c47843e0dccecd06a68590395395c166c366d45245e334bccfba903356d",
       "imports": [
         "avcodec-63.dll",
         "avformat-63.dll",
@@ -76,8 +76,8 @@
     },
     {
       "path": "runtime/avcodec-63.dll",
-      "bytes": 20439552,
-      "sha256": "4e1aca7e5ec157087fef02800a475f5866d5a516fb49203a5d017c8be0891457",
+      "bytes": 21268992,
+      "sha256": "f864adfd10b6c7f35d053dffa16ad7a571c765a7cf19354537b8a818e4427737",
       "imports": [
         "libaom.dll",
         "libcairo-2.dll",
@@ -93,6 +93,7 @@
         "liblzma-5.dll",
         "libmp3lame-0.dll",
         "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
         "api-ms-win-crt-filesystem-l1-1-0.dll",
         "api-ms-win-crt-heap-l1-1-0.dll",
         "api-ms-win-crt-locale-l1-1-0.dll",
@@ -134,7 +135,7 @@
     {
       "path": "runtime/avdevice-63.dll",
       "bytes": 151040,
-      "sha256": "6ee7679678b6ac9a907a669829a16f1dbe1d5cd8c855d204e07aa7e615032abe",
+      "sha256": "ffb7d19b4c29ff59ba6a87e7e8fb6b0ccf00717c7da639c220f25e43f74f21e8",
       "imports": [
         "GDI32.dll",
         "KERNEL32.dll",
@@ -159,8 +160,8 @@
     },
     {
       "path": "runtime/avfilter-12.dll",
-      "bytes": 6694912,
-      "sha256": "d1094f1c793da81bf8f7b802fcf26ca2cf42c87a2e71d2a246a4c278a3292e83",
+      "bytes": 6798848,
+      "sha256": "bb1ea32597d9e8747b3e5d237c242fec2ab7a4a544b74e4f33d474207d98a76f",
       "imports": [
         "libass-9.dll",
         "libfontconfig-1.dll",
@@ -200,11 +201,12 @@
     },
     {
       "path": "runtime/avformat-63.dll",
-      "bytes": 2923008,
-      "sha256": "6d8637bb91cecad03bbdfd6cba283a64336eb371db2d10d2845b14507984029b",
+      "bytes": 3029504,
+      "sha256": "7588c2ceda1d3d5869df48ab727011055e205dc9fcd2f7537e11e83c3b5f51b7",
       "imports": [
         "libbluray-4.dll",
         "libbz2-1.dll",
+        "libcurl-4.dll",
         "libgme.dll",
         "libgnutls-30.dll",
         "libiconv-2.dll",
@@ -235,8 +237,8 @@
     },
     {
       "path": "runtime/avutil-61.dll",
-      "bytes": 1262592,
-      "sha256": "c97ec2681d03a1fa8a33ed1d100b57da7f150ad5d37de662a221a059937ed63c",
+      "bytes": 1280512,
+      "sha256": "109c4dc30930e064f71144af6e04db2f235b52da725b81004b8762557bec9513",
       "imports": [
         "bcrypt.dll",
         "KERNEL32.dll",
@@ -263,8 +265,8 @@
     },
     {
       "path": "runtime/swresample-7.dll",
-      "bytes": 178176,
-      "sha256": "e875491d0c0122e00c3b1bcd513d6f8a1d0be9f52914ef3d4be92bf67de4a554",
+      "bytes": 183296,
+      "sha256": "28982e90ed4be7f97169aa348b0355ad0eb35110cfa594683941bd0137241810",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-math-l1-1-0.dll",
@@ -279,21 +281,17 @@
     },
     {
       "path": "runtime/swscale-10.dll",
-      "bytes": 2187776,
-      "sha256": "6b88aaaabd62b9797e1c79695a15a7fc8fe5bb11cd0a34ffb2c5150283e07ee7",
+      "bytes": 2186752,
+      "sha256": "0dbde9a10e1f272a91722e7111174cd9ecf9db41d865cb691ba64cb3ef420a12",
       "imports": [
         "libgcc_s_seh-1.dll",
         "KERNEL32.dll",
-        "api-ms-win-crt-convert-l1-1-0.dll",
-        "api-ms-win-crt-heap-l1-1-0.dll",
-        "api-ms-win-crt-locale-l1-1-0.dll",
         "api-ms-win-crt-math-l1-1-0.dll",
         "api-ms-win-crt-private-l1-1-0.dll",
         "api-ms-win-crt-runtime-l1-1-0.dll",
         "api-ms-win-crt-stdio-l1-1-0.dll",
         "api-ms-win-crt-string-l1-1-0.dll",
         "api-ms-win-crt-utility-l1-1-0.dll",
-        "zlib1.dll",
         "avutil-61.dll"
       ],
       "provider": "own-source-build"
@@ -870,8 +868,8 @@
     },
     {
       "path": "runtime/libdav1d-7.dll",
-      "bytes": 1929830,
-      "sha256": "bbe67862f77c22f6f509684207b5363542e5b52c1a1faa354e12a11d072ad766",
+      "bytes": 1928165,
+      "sha256": "4f58c005ecc51dd689fca1670ed7fbcc090abc6c424babc30ca3a186e699b960",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-convert-l1-1-0.dll",
@@ -885,7 +883,7 @@
         "api-ms-win-crt-utility-l1-1-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-dav1d",
-      "version": "1.5.4-1",
+      "version": "1.5.5-1",
       "base": "mingw-w64-dav1d",
       "licenses": [
         "spdx:BSD-2-Clause"
@@ -2790,8 +2788,8 @@
     },
     {
       "path": "runtime/libpango-1.0-0.dll",
-      "bytes": 435180,
-      "sha256": "fd92503a3fcab12fcf555cf8a47610f23b203cf888b48b5628629987d68215b8",
+      "bytes": 450774,
+      "sha256": "4923540155c3dd85b32f8f635a2f30d02474e6f73ab6b761ae5ee5f8cc741ea5",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-convert-l1-1-0.dll",
@@ -2811,7 +2809,7 @@
         "libthai-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-pango",
-      "version": "1.58.2-1",
+      "version": "1.59.0-1",
       "base": "mingw-w64-pango",
       "licenses": [
         "spdx:LGPL-2.1"
@@ -2820,8 +2818,8 @@
     },
     {
       "path": "runtime/libpangocairo-1.0-0.dll",
-      "bytes": 82317,
-      "sha256": "0af768e57c0aaf8f1dbafdff21b95a21d9cff7ae5be2e3e5ffa366c9dbf4f5c8",
+      "bytes": 81250,
+      "sha256": "0742e894085c2a5861ce04ab21bd55d9ba5d52deab0a400400f243bfc2a7fb04",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-environment-l1-1-0.dll",
@@ -2841,7 +2839,7 @@
         "libpangowin32-1.0-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-pango",
-      "version": "1.58.2-1",
+      "version": "1.59.0-1",
       "base": "mingw-w64-pango",
       "licenses": [
         "spdx:LGPL-2.1"
@@ -2892,8 +2890,8 @@
     },
     {
       "path": "runtime/libexpat-1.dll",
-      "bytes": 239251,
-      "sha256": "8a10cf7e89524b621d5f74bd4aedc659c47c7ce397d489f323a1065ba695027a",
+      "bytes": 246931,
+      "sha256": "97819cb50d47da017db6eae9b91587ad0a8faedb261d0aaa6863bf7dceee1db5",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-convert-l1-1-0.dll",
@@ -2908,7 +2906,7 @@
         "api-ms-win-crt-utility-l1-1-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-expat",
-      "version": "2.9.0-1",
+      "version": "2.11.0-1",
       "base": "mingw-w64-expat",
       "licenses": [
         "spdx:MIT"
@@ -3226,8 +3224,8 @@
     },
     {
       "path": "runtime/libpangoft2-1.0-0.dll",
-      "bytes": 111100,
-      "sha256": "27620f9c842109690616393b3616c29d5dfda8f8a0a980c0a5e869d4f75be925",
+      "bytes": 110022,
+      "sha256": "6caf2551982be2899a1884529c1bc7215f1c6232096f282fe362fbb4c08e8266",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-heap-l1-1-0.dll",
@@ -3246,7 +3244,7 @@
         "libpango-1.0-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-pango",
-      "version": "1.58.2-1",
+      "version": "1.59.0-1",
       "base": "mingw-w64-pango",
       "licenses": [
         "spdx:LGPL-2.1"
@@ -3255,8 +3253,8 @@
     },
     {
       "path": "runtime/libpangowin32-1.0-0.dll",
-      "bytes": 109864,
-      "sha256": "152832e8add3031293fca8152ac8450db9122ee5b20561160e025a078954162d",
+      "bytes": 108778,
+      "sha256": "95d797946a33f847649499627d17a4fe728a1300b4ab8714571ed5be573500e5",
       "imports": [
         "ADVAPI32.dll",
         "DWrite.dll",
@@ -3279,7 +3277,7 @@
         "libpango-1.0-0.dll"
       ],
       "package": "mingw-w64-ucrt-x86_64-pango",
-      "version": "1.58.2-1",
+      "version": "1.59.0-1",
       "base": "mingw-w64-pango",
       "licenses": [
         "spdx:LGPL-2.1"
@@ -3429,13 +3427,15 @@
     "wsock32.dll",
     "xmllite.dll"
   ],
-  "mpvCommit": "914a11c30c6a1710fe1f4333654696f2dfb3c3af",
-  "ffmpegCommit": "1e65c6cd5d3d2d12cbb374460dbf08bedf54772a",
+  "mpvCommit": "b0841e8c4d156b8403dc1876c4cbd9011eb583f3",
+  "ffmpegCommit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
   "mpvLocalPatches": [
     {
       "path": "native/mpv-subtitle-stereo.patch",
-      "sha256": "77a8437b04bd22762f59bc142e1bf4d5dd0e0d753b0de693a9b71bf25a225893",
+      "sha256": "5d8278c55569c984b4dad55beb9f1ca19b3325624cf5c13a6fb28957d4d65036",
       "description": "Per-eye subtitle geometry and Frame Packing projection; atomic live GPU parallax without decoder or track reloads"
     }
-  ]
+  ],
+  "mvcCommit": "b37abb3a3012496ee89dfcf515cb400a16c067c6",
+  "mvcTag": "v2026.12.04"
 }
