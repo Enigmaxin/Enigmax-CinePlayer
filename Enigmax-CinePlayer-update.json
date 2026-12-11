@@ -1,14 +1,14 @@
 {
   "format": 1,
-  "tag_name": "v1.1.0",
+  "tag_name": "v1.1.1",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
-      "browser_download_url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.1.0/Enigmax-CinePlayer-Portable-1.1.0-windows-x64.zip",
-      "name": "Enigmax-CinePlayer-Portable-1.1.0-windows-x64.zip",
-      "size": 119933027,
-      "digest": "sha256:a8dd85e61a0c795b6fa429ae1c183b611948570d3cf0d552056766702f0ce7bd"
+      "browser_download_url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.1.1/Enigmax-CinePlayer-Portable-1.1.1-windows-x64.zip",
+      "name": "Enigmax-CinePlayer-Portable-1.1.1-windows-x64.zip",
+      "size": 119933274,
+      "digest": "sha256:9a2db919fd782b1d675c5bc8c258cf253a7ca7e9461e9057f51e095f0f77a317"
     }
   ]
 }
