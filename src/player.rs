@@ -711,16 +711,21 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
         } else {
             path
         };
-        if subs.is_empty() {
+        let mut file_options = subs.trim_start_matches(',').to_owned();
+        if disc && !native_menu {
+            // Some Blu-ray access points resume decoding after the requested
+            // PTS. A bounded preroll supplies earlier packets for exact seeks;
+            // the decoder still discards frames before the requested position.
+            // Keep this file-local: MKV, MVC and native menus retain defaults.
+            if !file_options.is_empty() {
+                file_options.push(',');
+            }
+            file_options.push_str("hr-seek-demuxer-offset=5");
+        }
+        if file_options.is_empty() {
             m.command(&["loadfile", &uri, "replace"])?;
         } else {
-            m.command(&[
-                "loadfile",
-                &uri,
-                "replace",
-                "-1",
-                subs.trim_start_matches(','),
-            ])?;
+            m.command(&["loadfile", &uri, "replace", "-1", &file_options])?;
         }
     }
     s.pending_load = true;

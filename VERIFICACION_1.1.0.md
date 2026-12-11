@@ -1,5 +1,34 @@
 # Enigmax CinePlayer 1.1.0 — revisión de inicio y componentes
 
+## Revisión local del 11/12/2026 — Configuración y compatibilidad
+
+Se conserva la versión 1.1.0. No se publica esta revisión en GitHub en esta tarea.
+Configuración queda con Idioma, Ajustes y su alcance, Controles y mando,
+Presentación de controles y Cambiar modo de visualización. Se retiran los accesos
+repetidos a recientes, continuar, deshacer, reproducción, imagen/calidad, audio,
+subtítulos y la ayuda de navegación de primer nivel. La ayuda permanece dentro
+de Controles y mando; se conserva el acceso manual al selector gráfico por
+indicación expresa del usuario. No se cambian los menús propios de esas funciones.
+
+Formato Rust, Clippy con advertencias como errores y compilación release: pasan.
+Cuatro pruebas focalizadas pasan y seleccionan realmente una prueba cada una:
+accesibilidad de todas las acciones, menú de la barra, navegación estéreo por
+ambos ojos y recursos GDI. Pasan cuatro sondas con PGS 2D/anamórfico, SRT/WASAPI
+y ASS 3D. También se decodifican JPEG sin pérdidas en JPG y AVI LJPG y se comprueba
+reproducción normal de MP3 sin vídeo durante más de tres segundos con WASAPI.
+La sonda genérica --probe depende de dimensiones de vídeo y no sirve para probar
+ese audio aislado: su timeout no se cuenta como aprobado ni como incompatibilidad
+del MP3. Se mantiene la herramienta; no se amplían formatos en esta revisión.
+
+La auditoría de DLL identifica los códecs sin decodificador y distingue LCEVC
+parcial y JPEG Lossless atendido por MJPEG. El registro no demuestra compatibilidad
+universal con cada archivo/variante. Inventario y detalles privados en
+work/validacion-1.1.0-menus-formatos-2026-12-11. Bibliotecas, configuración e historial
+originales sin cambios. No se repite en esta revisión la batería completa de
+149 pruebas del día anterior; su evidencia histórica se conserva a continuación.
+
+## Revisión anterior del 10/12/2026 — motores sin cambios desde esa validación
+
 Revisión local del 10 de diciembre de 2026. Se conserva 1.1.0 tanto en Cargo
 como en los recursos del EXE. Sin instalador ni publicación GitHub en esta tarea.
 

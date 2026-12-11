@@ -19,6 +19,8 @@ mod quality_audit;
 #[cfg(test)]
 mod render_audit;
 #[cfg(test)]
+mod session_audit;
+#[cfg(test)]
 mod stability_audit;
 mod subtitle_clearance;
 mod subtitles;
@@ -526,15 +528,7 @@ fn configuration_menu(s: &State) -> Result<windows::Menu, String> {
     }
     configuration.submenu("Idioma", language)?;
     ux::configuration(&configuration, s)?;
-    for (id, label) in [
-        (8550, "Reproducción"),
-        (8551, "Imagen y calidad"),
-        (8552, "Audio"),
-        (8553, "Subtítulos"),
-        (8554, "Cambiar modo de visualización"),
-    ] {
-        configuration.item(id, label, false)?;
-    }
+    configuration.item(8554, "Cambiar modo de visualización", false)?;
     Ok(configuration)
 }
 fn menu(m: &Mpv, s: &State, remaining: bool) -> Result<Option<Action>, String> {
@@ -727,26 +721,6 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             return Ok(());
         }
         Action::Id(id) => match id {
-            8550 => {
-                let menu = windows::Menu::new()?;
-                playback_features::menu(&menu, s)?;
-                let id = menu.show(m)?;
-                return action(m, s, Action::Id(id));
-            }
-            8551 => {
-                let menu = windows::Menu::new()?;
-                menu.submenu("Calidad / consumo", player::quality_menu(s)?)?;
-                menu.item(
-                    30,
-                    "Automático (HDR si Windows y pantalla lo permiten)",
-                    !s.hdr_sdr,
-                )?;
-                menu.item(31, "Convertir siempre a SDR", s.hdr_sdr)?;
-                let id = menu.show(m)?;
-                return action(m, s, Action::Id(id));
-            }
-            8552 => return choose_track(m, s, false),
-            8553 => return choose_track(m, s, true),
             8554 => return player::choose_graphic_view(m, s),
             ux::FIRST..=ux::LAST => return ux::action(m, s, id),
             7411 => return disc_menu::quick_menu(m, s),
@@ -1592,6 +1566,11 @@ fn run() -> Result<(), String> {
             sync.tick(&m, &mut state)?;
         }
         if probe {
+            // Audio-only playback never creates a video pipeline. Wait for its
+            // actual output instead of requiring State::applied indefinitely.
+            if ready.is_none() && probe_ready(&m, &state) {
+                ready = Some(Instant::now());
+            }
             if started.elapsed() > Duration::from_secs(play_seconds + 30) {
                 return Err("Tiempo agotado al probar la reproducción".into());
             }
@@ -1601,18 +1580,23 @@ fn run() -> Result<(), String> {
                     return Err("No se han renderizado los controles inferiores".into());
                 }
                 let path = output.as_ref().ok_or("Falta captura")?;
-                m.command(&[
-                    "screenshot-to-file",
-                    path.to_str().ok_or("Ruta de captura inválida")?,
-                    if ui
-                        || startup_probe.is_some()
-                        || std::env::var_os("ENIGMAX_PROBE_WINDOW").is_some()
-                    {
-                        "window"
-                    } else {
-                        "subtitles"
-                    },
-                ])?;
+                // There is no video image to capture in an audio-only session.
+                // Still emit the real decoder/clock report below; never invent
+                // a replacement screenshot or fail successful audio decoding.
+                if m.get("video-params/w").is_some() {
+                    m.command(&[
+                        "screenshot-to-file",
+                        path.to_str().ok_or("Ruta de captura inválida")?,
+                        if ui
+                            || startup_probe.is_some()
+                            || std::env::var_os("ENIGMAX_PROBE_WINDOW").is_some()
+                        {
+                            "window"
+                        } else {
+                            "subtitles"
+                        },
+                    ])?;
+                }
                 let report = [
                     "title",
                     "pause",
@@ -1702,6 +1686,16 @@ fn run() -> Result<(), String> {
     state.flush_history();
     Ok(())
 }
+fn probe_ready(m: &Mpv, s: &State) -> bool {
+    !s.pending_load
+        && (s.applied.is_some()
+            || (m.get("vid").as_deref() == Some("no")
+                && m.get("audio-out-params/samplerate")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .is_some_and(|rate| rate > 0)
+                && m.get("time-pos").is_some()))
+}
+
 fn main() {
     if let Err(e) = run() {
         let is_probe = std::env::args_os().nth(1).is_some_and(|v| v == "--probe");
@@ -2196,6 +2190,17 @@ mod tests {
         let remaining = build_menu(&m, &s, true).unwrap().0;
         let (audio, subs, _) = track_menus(&m, &s).unwrap();
         let items = full.entries().unwrap();
+        let configuration = items.iter().find(|e| e.label == "Configuración").unwrap();
+        let mut configuration_actions = std::collections::BTreeMap::new();
+        leaves(&configuration.children, &mut configuration_actions);
+        for id in [8501, 8502, 8505, 8506, 8550, 8551, 8552, 8553] {
+            assert!(!configuration_actions.contains_key(&id));
+        }
+        for id in [8503, 8504, 8530, 8531, 8540, 8541, 8542, 8543, 8554] {
+            assert!(configuration_actions.contains_key(&id));
+        }
+        let navigation = items.iter().find(|e| e.label == "Navegación").unwrap();
+        assert!(navigation.children.iter().any(|e| e.id == 8501));
         let playback = items.iter().find(|e| e.label == "Reproducción").unwrap();
         assert_eq!(playback.children.iter().filter(|e| e.enabled).count(), 4);
         let audio_items = audio.entries().unwrap();

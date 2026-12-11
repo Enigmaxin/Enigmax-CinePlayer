@@ -1,4 +1,11 @@
-# Enigmax CinePlayer 1.1.0 — Windows 11 x64
+# Enigmax CinePlayer 1.1.1 — Windows 11 x64
+
+## Correcciones de 1.1.1
+
+- Configuración reúne solo sus opciones propias y conserva el acceso al selector gráfico.
+- Se añade lectura previa acotada al buscar en Blu-ray directo para evitar los saltos posteriores al instante solicitado observados en la ISO de regresión. No afecta al modo de menús ni al transporte MVC.
+- La sonda de diagnóstico acepta archivos de solo audio y guarda sus datos reales sin intentar capturar una imagen inexistente.
+- Consulta VERIFICACION_1.1.1.md para el alcance y las limitaciones de las pruebas.
 
 ## Experiencia de usuario de la entrega 1.1
 
@@ -8,9 +15,10 @@
   segundos, volver al salto anterior, marcadores y una cola sencilla sin miniaturas.
   La cola y su avance automático son de la sesión, desactivados por defecto.
   No se avanza automáticamente desde una sesión de menús Blu-ray.
-- Configuración reúne accesos a reproducción, imagen/calidad, audio, subtítulos,
-  visualización 3D, idioma y presentación de controles. Se conservan los accesos
-  habituales de los menús y la barra. El selector gráfico se puede recuperar con
+- Configuración contiene Idioma, Ajustes y su alcance, Controles y mando,
+  Presentación de controles y Cambiar modo de visualización. Reproducción,
+  imagen/calidad, audio y subtítulos conservan sus menús propios, sin accesos
+  repetidos en Configuración. El selector gráfico sigue disponible con
   Cambiar modo de visualización; muestra el formato y modo actual.
 - Los paneles visuales indican el alcance del guardado, ofrecen Deshacer el último
   ajuste sin cerrar y Cancelar ajustes para recuperar los valores al abrir el panel.
@@ -40,7 +48,7 @@ sin recuerdo por disco. No se incorpora descifrado ni menús Blu-ray 3D.
 La incidencia de reanudación ISO 123,5 → 125,792 s sigue pendiente; esta entrega
 no activa la mitigación experimental ni la presenta como corregida.
 
-La versión técnica 1.1.0 corresponde a la entrega 1.1. Entrega local sin instalador;
+La versión técnica 1.1.1 corresponde a la entrega 1.1. Entrega local sin instalador;
 no se publica en GitHub hasta recibir una petición expresa.
 
 ## Funciones anteriores conservadas

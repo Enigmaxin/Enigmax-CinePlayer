@@ -237,14 +237,7 @@ fn disabled(label: &str) -> Entry {
     e
 }
 pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
-    for (id, label) in [
-        (8501, "Abrir recientes"),
-        (8502, "Continuar último vídeo"),
-        (8503, "Ajustes y su alcance"),
-        (8504, "Controles y mando"),
-        (8505, "Ayuda de navegación"),
-        (8506, "Deshacer ajuste visual"),
-    ] {
+    for (id, label) in [(8503, "Ajustes y su alcance"), (8504, "Controles y mando")] {
         root.item(id, label, false)?;
     }
     let appearance = windows::Menu::new()?;
