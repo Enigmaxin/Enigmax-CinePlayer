@@ -1,4 +1,4 @@
-# Actualizaciones portátiles de Enigmax CinePlayer 1.1.1
+# Actualizaciones portátiles de Enigmax CinePlayer 1.2.0
 
 La primera actualización a 1.0.8 requiere extraer manualmente su ZIP completo:
 el validador de las versiones anteriores no admite runtime/java, los JAR BD-J

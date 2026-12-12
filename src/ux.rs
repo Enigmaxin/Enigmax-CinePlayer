@@ -38,6 +38,7 @@ impl Snapshot {
         s.prefs.right_gain = self.settings.right_gain;
         s.prefs.crosstalk = self.settings.crosstalk;
         s.features.prefs.sub_scale = self.subtitles.sub_scale;
+        s.features.prefs.style = self.subtitles.style;
         s.features.prefs.sub_color = self.subtitles.sub_color.clone();
         s.parallax = self.parallax;
         crate::subtitle_clearance::set_position(m, s.prefs.sub_pos as f64)?;
@@ -47,10 +48,14 @@ impl Snapshot {
     }
 }
 pub struct Ux {
+    pub private: bool,
+    original: std::cell::RefCell<[Vec<Value>; 2]>,
     pub undo: Option<Snapshot>,
     recent: Vec<Value>,
     marks: Vec<Value>,
     queue: Vec<String>,
+    pending_queue: Option<(usize, String)>,
+    pub mark_revision: u64,
     pub autoplay: bool,
     pub hide_ms: u64,
     pub large: bool,
@@ -62,10 +67,14 @@ pub struct Ux {
 impl Default for Ux {
     fn default() -> Self {
         Self {
+            private: false,
+            original: Default::default(),
             undo: None,
             recent: vec![],
             marks: vec![],
             queue: vec![],
+            pending_queue: None,
+            mark_revision: 0,
             autoplay: false,
             hide_ms: 450,
             large: false,
@@ -73,6 +82,49 @@ impl Default for Ux {
             shortcuts: true,
             keys: ["Ctrl+r", "Ctrl+g", "Ctrl+z", "Ctrl+b"].map(str::to_owned),
             recorded: None,
+        }
+    }
+}
+fn same_mark(a: &Value, b: &Value) -> bool {
+    a["key"] == b["key"]
+        && a["playlist"] == b["playlist"]
+        && a["seconds"]
+            .as_f64()
+            .zip(b["seconds"].as_f64())
+            .is_some_and(|(x, y)| (x - y).abs() < 0.5)
+}
+impl Ux {
+    pub fn latest_title(&self, path: &str) -> Option<&str> {
+        self.recent.iter().find(|r| r["path"] == path)?["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+    }
+    pub fn progress(&self, dir: &Path, path: &str) -> Option<(f64, f64)> {
+        let key = self.recent.iter().find(|r| r["path"] == path)?["identity"].as_str()?;
+        let history = cineplayer_core::history::History::read(&dir.join("config/resume.json"));
+        let pos = history.get(key)?;
+        (pos.duration > 0.).then_some((pos.seconds, pos.duration))
+    }
+    pub fn markers(&self, path: &str, title: i32) -> Vec<f64> {
+        self.marks
+            .iter()
+            .filter(|v| v["path"] == path && v["playlist"] == title)
+            .filter_map(|v| v["seconds"].as_f64())
+            .collect()
+    }
+    pub(crate) fn cancel_queue_request(&mut self) {
+        self.pending_queue = None;
+    }
+    fn confirm_queue(&mut self, path: &str) {
+        if let Some((i, expected)) = self.pending_queue.take()
+            && self.queue.get(i) == Some(&expected)
+            && (Path::new(&expected) == Path::new(path)
+                || (Path::new(&expected)
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("index.bdmv"))
+                    && crate::disc_menu::source(Path::new(&expected)) == Path::new(path)))
+        {
+            self.queue.remove(i);
         }
     }
 }
@@ -85,27 +137,40 @@ fn bounded(path: &Path) -> Value {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
-fn write(path: &Path, v: &Value) -> Result<(), String> {
+fn write(
+    path: &Path,
+    v: &Value,
+    original: &[Vec<Value>; 2],
+    remove: Option<usize>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Ruta de configuración inválida")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let _lock = player::state_lock(parent)?;
     let mut v = v.clone();
     let previous = bounded(path);
-    for (field, cap) in [("recent", 20), ("marks", 200)] {
+    for (i, (field, cap)) in [("recent", 20), ("marks", 200)].into_iter().enumerate() {
         let mut rows = v[field].as_array().cloned().unwrap_or_default();
+        // Only propagate our edits. Never resurrect rows removed by another session.
+        let deleted = original[i]
+            .iter()
+            .filter(|r| remove == Some(i) && !rows.contains(r))
+            .collect::<Vec<_>>();
+        rows.retain(|r| !original[i].contains(r));
         for row in previous[field]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|r| valid_path(r))
         {
-            if !rows.iter().any(|r| {
-                if field == "recent" {
-                    r["path"] == row["path"]
-                } else {
-                    r["key"] == row["key"] && r["seconds"] == row["seconds"]
-                }
-            }) {
+            if !deleted.contains(&row)
+                && !rows.iter().any(|r| {
+                    if field == "recent" {
+                        r["path"] == row["path"]
+                    } else {
+                        same_mark(r, row)
+                    }
+                })
+            {
                 rows.push(row.clone());
             }
         }
@@ -162,13 +227,22 @@ impl Ux {
                 .cloned()
                 .collect();
         }
+        u.original.replace([u.recent.clone(), u.marks.clone()]);
         u
     }
     fn save(&self, dir: &Path) -> Result<(), String> {
+        self.persist(dir, None)
+    }
+    fn persist(&self, dir: &Path, remove: Option<usize>) -> Result<(), String> {
         write(
             &dir.join("config/experience.json"),
             &json!({"version":1,"hide_ms":self.hide_ms,"large":self.large,"pinned":self.pinned,"shortcuts":self.shortcuts,"keys":self.keys,"recent":self.recent,"marks":self.marks}),
-        )
+            &self.original.borrow(),
+            remove,
+        )?;
+        self.original
+            .replace([self.recent.clone(), self.marks.clone()]);
+        Ok(())
     }
     pub fn configure(&self, m: &Mpv) -> Result<(), String> {
         m.set(
@@ -214,19 +288,23 @@ pub fn loaded(m: &Mpv, s: &mut State) -> Result<(), String> {
     if !s.automatic || s.pending_load || s.source.is_empty() {
         return Ok(());
     }
-    let key = (s.source.clone(), s.generation);
-    if s.ux.recorded.as_ref() == Some(&key) {
+    let key = (&s.source, s.generation);
+    if s.ux.recorded.as_ref().is_some_and(|(p, g)| (p, *g) == key) {
         return Ok(());
     }
-    if m.get("video-params/w").is_none() {
+    if m.get("video-params/w").is_none() && m.get("audio-out-params/samplerate").is_none() {
         return Ok(());
     }
-    s.ux.recorded = Some(key);
+    s.ux.confirm_queue(&s.source);
+    s.ux.recorded = Some((s.source.clone(), s.generation));
     s.ux.undo = None;
+    if s.ux.private {
+        return Ok(());
+    }
     s.ux.recent.retain(|r| r["path"] != s.source);
     s.ux.recent.insert(
         0,
-        json!({"path":s.source,"title":s.display_title.chars().take(128).collect::<String>(),"updated":stamp()}),
+        json!({"path":s.source,"title":s.display_title.chars().take(128).collect::<String>(),"identity":s.current_key(),"updated":stamp()}),
     );
     s.ux.recent.truncate(20);
     s.ux.save(&s.dir)
@@ -241,6 +319,11 @@ pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
         root.item(id, label, false)?;
     }
     let appearance = windows::Menu::new()?;
+    appearance.item(
+        8533,
+        "TV / VR",
+        s.ux.large && !s.ux.pinned && s.ux.hide_ms == 4000 && s.features.prefs.cursor,
+    )?;
     appearance.item(8530, "Controles grandes", s.ux.large)?;
     appearance.item(8531, "Mantener controles visibles", s.ux.pinned)?;
     for (i, n) in [450, 1000, 2000, 4000].iter().enumerate() {
@@ -256,7 +339,6 @@ pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
 pub fn navigation(root: &windows::Menu, s: &State) -> Result<(), String> {
     let nav = windows::Menu::new()?;
     for (id, label) in [
-        (8501, "Abrir recientes"),
         (8510, "Ir a un tiempo…"),
         (8511, "Volver al salto anterior"),
         (8512, "Guardar marcador"),
@@ -269,34 +351,109 @@ pub fn navigation(root: &windows::Menu, s: &State) -> Result<(), String> {
         }
         nav.item(id, label, false)?;
     }
+    nav.item(8580, "Sesión privada", s.ux.private)?;
     root.submenu("Navegación", nav)
 }
 fn recent(m: &Mpv, s: &mut State) -> Result<(), String> {
     // Read the latest list only on demand; another instance may have opened a disc.
     let rows = Ux::load(&s.dir).recent;
-    let rows = if rows.is_empty() {
-        s.ux.recent.clone()
-    } else {
-        rows
-    };
+    s.ux.recent = rows.clone();
+    s.ux.original.borrow_mut()[0] = rows.clone();
+    let history = cineplayer_core::history::History::read(&s.dir.join("config/resume.json"));
     let mut entries = vec![Entry::action(1, "Abrir vídeo…".into())];
     for (i, r) in rows.iter().enumerate() {
-        entries.push(Entry::action(
-            8600 + i as u32,
-            r["title"].as_str().unwrap_or_default().into(),
-        ));
+        let title = r["title"].as_str().unwrap_or_default();
+        let mut label = title.to_owned();
+        if rows.iter().filter(|v| v["title"] == title).count() > 1
+            && let Some(parent) = r["path"]
+                .as_str()
+                .and_then(|p| Path::new(p).parent())
+                .and_then(|p| p.file_name())
+        {
+            label = format!("{} · {label}", parent.to_string_lossy());
+        }
+        if let Some(pos) = r["identity"]
+            .as_str()
+            .and_then(|k| history.get(k))
+            .filter(|p| p.duration > 0.0)
+        {
+            label = format!(
+                "{:.0}% · {} · −{} · {label}",
+                (pos.seconds / pos.duration * 100.0).clamp(0.0, 100.0),
+                time(pos.seconds),
+                time(pos.duration - pos.seconds)
+            );
+        }
+        let mut row = Entry::action(8600 + i as u32, label);
+        row.controls = Some([None, Some(8640 + i as u32), Some(8660 + i as u32)]);
+        row.control_labels = Some(["", "…", "×"]);
+        entries.push(row);
     }
     if rows.is_empty() {
         entries.push(disabled("No hay vídeos recientes"));
     }
-    let id = popup::show(m, "Abrir recientes", entries)?;
+    if !rows.is_empty() {
+        entries.push(Entry::action(8581, "Limpiar recientes".into()));
+    }
+    let id = popup::show_information(m, "Abrir recientes", entries)?;
+    if id == 8581
+        && popup::show(
+            m,
+            "Limpiar recientes",
+            vec![
+                Entry::action(1, "Cancelar".into()),
+                Entry::action(2, "Limpiar recientes".into()),
+            ],
+        )? == 2
+    {
+        s.ux.recent.clear();
+        return s.ux.persist(&s.dir, Some(0));
+    }
+    if (8640..8680).contains(&id) {
+        let index = ((id - 8640) % 20) as usize;
+        if index >= rows.len() {
+            return Ok(());
+        }
+        if id < 8660 {
+            let item = &rows[index];
+            let date = item["updated"]
+                .as_u64()
+                .and_then(windows::local_time)
+                .map(|[y, m, d, h, t]| format!("{y}-{m:02}-{d:02} · {h:02}:{t:02}"))
+                .unwrap_or_default();
+            if popup::show_information(
+                m,
+                "Abrir recientes",
+                vec![
+                    disabled(&date),
+                    disabled(item["path"].as_str().unwrap_or_default()),
+                    Entry::action(1, "Localizar archivo…".into()),
+                ],
+            )? == 1
+                && let Some(file) = windows::open_file(crate::owner(m), false)?
+            {
+                player::open_media(m, s, file.to_str().ok_or("Ruta Unicode inválida")?)?;
+            }
+            return Ok(());
+        }
+        s.ux.recent.remove(index);
+        return s.ux.persist(&s.dir, Some(0));
+    }
     if id == 1 {
         return crate::open(m, s, false);
     }
     if let Some(row) = id.checked_sub(8600).and_then(|i| rows.get(i as usize)) {
-        player::load(m, s, row["path"].as_str().unwrap_or_default(), None)?;
+        player::open_media(m, s, row["path"].as_str().unwrap_or_default())?;
     }
     Ok(())
+}
+fn entered_time(digits: &str) -> Option<f64> {
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|d| d.is_ascii_digit()) {
+        return None;
+    }
+    let n = digits.parse::<u32>().ok()?;
+    let (h, m, s) = (n / 10000, n / 100 % 100, n % 100);
+    (s < 60 && (digits.len() <= 4 || m < 60)).then_some((h * 3600 + m * 60 + s) as f64)
 }
 fn seek_time(m: &Mpv, s: &State) -> Result<(), String> {
     if s.pending_load || crate::disc_menu::menu_active(m) {
@@ -326,7 +483,27 @@ fn seek_time(m: &Mpv, s: &State) -> Result<(), String> {
         rows.push(Entry::action(8700, "Ir a este tiempo".into()));
         rows
     };
+    let mut digits = String::new();
     let id = popup::show_live_panel(m, "Ir a un tiempo…", entries(position), &mut |id| {
+        if (8750..8760).contains(&id) {
+            if digits.len() == 6 {
+                digits.clear();
+            }
+            digits.push((b'0' + (id - 8750) as u8) as char);
+            let valid = entered_time(&digits).filter(|v| *v < duration);
+            if let Some(t) = valid {
+                position = t;
+            }
+            let mut rows = entries(position);
+            rows[0].label = format!(
+                "{}  →  {}",
+                digits,
+                valid.map(time).unwrap_or_else(|| "—".into())
+            );
+            rows.last_mut().unwrap().enabled = valid.is_some();
+            return Ok(rows);
+        }
+        digits.clear();
         let step = match id / 10 {
             871 => 3600.0,
             872 => 60.0,
@@ -358,24 +535,70 @@ fn bookmarks(m: &Mpv, s: &mut State, add: bool) -> Result<(), String> {
             .filter(|p| p.is_finite() && *p >= 0.0)
             .ok_or("No disponible")?;
         s.ux.marks.retain(|r| {
-            !(r["key"] == key && r["seconds"].as_f64().is_some_and(|v| (v - pos).abs() < 0.5))
+            !(r["key"] == key
+                && r["playlist"] == s.title
+                && r["seconds"].as_f64().is_some_and(|v| (v - pos).abs() < 0.5))
         });
         s.ux.marks.insert(0,json!({"path":s.source,"title":s.display_title.chars().take(128).collect::<String>(),"key":key,"seconds":pos,"playlist":s.title,"updated":stamp()}));
         s.ux.marks.truncate(200);
+        s.ux.mark_revision = s.ux.mark_revision.wrapping_add(1);
         return s.ux.save(&s.dir);
     }
-    let rows =
+    let mut rows =
         s.ux.marks
             .iter()
             .filter(|r| r["key"] == key)
             .cloned()
             .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        a["playlist"]
+            .as_i64()
+            .cmp(&b["playlist"].as_i64())
+            .then_with(|| {
+                a["seconds"]
+                    .as_f64()
+                    .partial_cmp(&b["seconds"].as_f64())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
     let entries = rows
         .iter()
         .enumerate()
-        .map(|(i, r)| Entry::action(8800 + i as u32, time(r["seconds"].as_f64().unwrap_or(0.0))))
+        .map(|(i, r)| {
+            let t = time(r["seconds"].as_f64().unwrap_or_default());
+            let label = match r["playlist"].as_i64() {
+                Some(n) if n >= 0 => format!("MPLS {n:05} · {t}"),
+                _ => t,
+            };
+            let label = if let Some(n) = r["name"].as_str().filter(|n| !n.is_empty()) {
+                format!("{label} · {n}")
+            } else {
+                label
+            };
+            let mut item = Entry::action(8800 + i as u32, label);
+            item.controls = Some([None, Some(11000 + i as u32), Some(11200 + i as u32)]);
+            item.control_labels = Some(["", "✎", "×"]);
+            item
+        })
         .collect();
     let id = popup::show(m, "Marcadores de esta película", entries)?;
+    if (11000..11400).contains(&id)
+        && let Some(row) = rows.get(((id - 11000) % 200) as usize)
+        && let Some(i) = s.ux.marks.iter().position(|v| v == row)
+    {
+        if id >= 11200 {
+            s.ux.marks.remove(i);
+        } else if let Some(name) =
+            windows::mark_name(crate::owner(m), row["name"].as_str().unwrap_or_default())
+        {
+            s.ux.marks[i]["name"] = json!(name);
+            s.ux.marks[i]["updated"] = json!(stamp());
+        } else {
+            return Ok(());
+        }
+        s.ux.mark_revision = s.ux.mark_revision.wrapping_add(1);
+        return s.ux.persist(&s.dir, Some(1));
+    }
     if let Some(row) = id.checked_sub(8800).and_then(|i| rows.get(i as usize)) {
         let pos = row["seconds"]
             .as_f64()
@@ -413,13 +636,176 @@ pub fn recovery(m: &Mpv, s: &mut State) -> Result<(), String> {
         Ok(())
     }
 }
+fn parse_list(base: &Path, text: &str, room: usize) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    for line in text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let path = Path::new(line);
+        if files.len() >= room
+            || line.len() > 32760
+            || line.chars().any(char::is_control)
+            || line.contains("://")
+            || line.starts_with(['\\', '/'])
+            || (line.contains(':') && (!path.is_absolute() || line.matches(':').count() != 1))
+        {
+            return Err("M3U / M3U8 · 100".into());
+        }
+        let path = base.join(path);
+        let ext = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "m3u" | "m3u8" | "pls" | "url" | "lnk" | "asx" | "cue" | "xspf" | "ffconcat"
+        ) {
+            return Err("M3U / M3U8".into());
+        }
+        files.push(path.to_str().ok_or("Ruta Unicode inválida")?.to_owned());
+    }
+    if files.is_empty() {
+        return Err("M3U / M3U8".into());
+    }
+    Ok(files)
+}
+fn playlist(m: &Mpv, s: &mut State, save: bool) -> Result<(), String> {
+    let Some(path) = windows::output_file(crate::owner(m), save, false)? else {
+        return Ok(());
+    };
+    let parent = path.parent().ok_or("M3U")?;
+    if !path
+        .extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("m3u") || v.eq_ignore_ascii_case("m3u8"))
+    {
+        return Err("M3U / M3U8".into());
+    }
+    if save {
+        if s.ux.queue.is_empty()
+            || s.ux
+                .queue
+                .iter()
+                .any(|p| Path::new(p) == path || p.contains(['\n', '\r']))
+        {
+            return Err("M3U".into());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        write!(tmp, "#EXTM3U\r\n{}\r\n", s.ux.queue.join("\r\n")).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        windows::replace_file(tmp.path(), &path)
+    } else {
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(&path)
+            .and_then(|f| f.take(1048577).read_to_string(&mut text))
+            .map_err(|e| e.to_string())?;
+        if text.len() > 1048576 {
+            return Err("M3U / M3U8".into());
+        }
+        let files = parse_list(parent, &text, 100 - s.ux.queue.len())?;
+        s.ux.queue.extend(files);
+        Ok(())
+    }
+}
+fn play_queued(m: &Mpv, s: &mut State, i: usize) -> Result<(), String> {
+    let path = s.ux.queue.get(i).cloned().ok_or("No disponible")?;
+    s.ux.pending_queue = None;
+    player::open_media(m, s, &path)?;
+    s.ux.pending_queue = Some((i, path));
+    Ok(())
+}
 pub fn queue_next(m: &Mpv, s: &mut State) -> Result<bool, String> {
     if !s.ux.autoplay || s.ux.queue.is_empty() || s.disc.native {
         return Ok(false);
     }
-    let path = s.ux.queue.remove(0);
-    player::load(m, s, &path, None)?;
+    play_queued(m, s, 0)?;
     Ok(true)
+}
+fn tools(m: &Mpv, s: &State) -> Result<(), String> {
+    let mut rows = vec![];
+    if !s.disc.native && !s.source.is_empty() {
+        let a = m.get("ab-loop-a").and_then(|v| v.parse::<f64>().ok());
+        let b = m.get("ab-loop-b").and_then(|v| v.parse::<f64>().ok());
+        rows.push(Entry::action(
+            1,
+            format!(
+                "A–B    {}  →  {}",
+                a.map(time).unwrap_or_else(|| "…".into()),
+                b.map(time).unwrap_or_else(|| "…".into())
+            ),
+        ));
+        if m.get("video-params/w").is_some() {
+            rows.push(Entry::action(2, "Avanzar un fotograma".into()));
+            let mut capture = Entry::action(0, "PNG".into());
+            capture.children = vec![
+                Entry::action(3, "Vídeo".into()),
+                Entry::action(4, "Ventana".into()),
+            ];
+            rows.push(capture)
+        }
+        if s.passthrough == 0 {
+            let mut speed = Entry::action(0, "Velocidad".into());
+            let current = m
+                .get("speed")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(1.);
+            for n in [50, 75, 90, 100, 110, 125, 150, 200] {
+                let mut row = Entry::action(n, format!("{}×", n as f64 / 100.));
+                row.checked = (current - n as f64 / 100.).abs() < 0.001;
+                speed.children.push(row);
+            }
+            rows.push(speed);
+        }
+    }
+    let mut pin = Entry::action(5, "Siempre visible".into());
+    pin.checked = m.get("ontop").as_deref() == Some("yes");
+    rows.push(pin);
+    let mut timer = Entry::action(0, "Pausar después de…".into());
+    for n in [0, 15, 30, 45, 60, 90, 120] {
+        timer.children.push(Entry::action(
+            300 + n,
+            if n == 0 {
+                "Cancelar".into()
+            } else {
+                format!("{n} min")
+            },
+        ));
+    }
+    rows.push(timer);
+    match popup::show(m, "Herramientas…", rows)? {
+        1 => m.command(&["ab-loop"]),
+        2 => m.command(&["frame-step"]),
+        id @ (3 | 4) => {
+            if let Some(path) = windows::output_file(crate::owner(m), true, true)? {
+                if !path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("png"))
+                    || path == Path::new(&s.source)
+                {
+                    return Err("PNG".into());
+                }
+                m.command(&[
+                    "screenshot-to-file",
+                    path.to_str().ok_or("PNG")?,
+                    if id == 3 { "video" } else { "window" },
+                ])?;
+            }
+            Ok(())
+        }
+        5 => m.command(&["cycle", "ontop"]),
+        n @ 50..=200 => m.set("speed", &(n as f64 / 100.).to_string()),
+        n @ 300..=420 => m.command(&[
+            "script-message-to",
+            "enigmax_controls",
+            "sleep-pause",
+            &((n - 300) * 60).to_string(),
+        ]),
+        _ => Ok(()),
+    }
 }
 pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
     match id {
@@ -431,6 +817,18 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             }
             Ok(())
         }
+        8580 => {
+            s.ux.private = !s.ux.private;
+            Ok(())
+        }
+        8582 => {
+            if let Some(path) = windows::folder(crate::owner(m)) {
+                player::open_media(m, s, path.to_str().ok_or("Ruta Unicode inválida")?)?;
+            }
+            Ok(())
+        }
+        8587 => m.command(&["script-message-to", "enigmax_controls", "watch-srt"]),
+        8586 => tools(m, s),
         8501 => recent(m, s),
         8502 => player::resume_last(m, s),
         8510 => seek_time(m, s),
@@ -482,34 +880,87 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             }
             Ok(())
         }
+        8524 | 8525 => playlist(m, s, id == 8525),
         8520 => {
             let mut auto = Entry::action(8522, "Continuar con el siguiente archivo".into());
             auto.checked = s.ux.autoplay;
             let mut rows = vec![
                 Entry::action(8521, "Añadir archivo a la cola…".into()),
                 auto,
-                Entry::action(8523, "Vaciar cola".into()),
+                Entry::action(8524, "Abrir M3U…".into()),
             ];
-            for path in &s.ux.queue {
-                rows.push(disabled(
+            if !s.ux.queue.is_empty() {
+                rows.push(Entry::action(8525, "Guardar M3U…".into()));
+                rows.push(Entry::action(8523, "Vaciar cola".into()));
+            }
+            for (i, path) in s.ux.queue.iter().enumerate() {
+                let mut row = Entry::action(
+                    0,
                     Path::new(path)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or(path),
-                ));
+                        .unwrap_or(path)
+                        .to_owned(),
+                );
+                row.children = vec![
+                    Entry::action(10000 + i as u32, "Reproducir ahora".into()),
+                    Entry::action(10100 + i as u32, "Mover al principio".into()),
+                    Entry::action(10200 + i as u32, "Quitar de la cola".into()),
+                ];
+                if i > 0 {
+                    row.children
+                        .push(Entry::action(10300 + i as u32, "↑".into()));
+                }
+                if i + 1 < s.ux.queue.len() {
+                    row.children
+                        .push(Entry::action(10400 + i as u32, "↓".into()));
+                }
+                rows.push(row);
             }
             let id = popup::show(m, "Cola de reproducción", rows)?;
-            if id != 0 {
+            if (10000..10500).contains(&id) {
+                let i = (id % 100) as usize;
+                if i < s.ux.queue.len() {
+                    match id / 100 {
+                        100 => play_queued(m, s, i)?,
+                        103 | 104 => {
+                            let j = if id / 100 == 103 {
+                                i.saturating_sub(1)
+                            } else {
+                                i + 1
+                            };
+                            if j < s.ux.queue.len() {
+                                s.ux.pending_queue = None;
+                                s.ux.queue.swap(i, j);
+                            }
+                        }
+                        101 => {
+                            s.ux.pending_queue = None;
+                            let row = s.ux.queue.remove(i);
+                            s.ux.queue.insert(0, row)
+                        }
+                        _ => {
+                            s.ux.pending_queue = None;
+                            s.ux.queue.remove(i);
+                        }
+                    }
+                }
+            } else if id != 0 {
                 action(m, s, id)?;
             }
             Ok(())
         }
         8521 => {
-            if let Some(p) = windows::open_file(crate::owner(m), false)?
-                && s.ux.queue.len() < 100
-            {
-                s.ux.queue.push(p.to_string_lossy().into_owned());
+            let files = windows::queue_files(crate::owner(m))?;
+            if s.ux.queue.len() + files.len() > 100 {
+                return Err(format!(
+                    "{} · {} / 100",
+                    crate::i18n::tr("Cola de reproducción"),
+                    s.ux.queue.len() + files.len()
+                ));
             }
+            s.ux.queue
+                .extend(files.into_iter().map(|p| p.to_string_lossy().into_owned()));
             Ok(())
         }
         8522 => {
@@ -517,8 +968,19 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             Ok(())
         }
         8523 => {
+            s.ux.pending_queue = None;
             s.ux.queue.clear();
             Ok(())
+        }
+        8533 => {
+            s.ux.large = true;
+            s.ux.hide_ms = 4000;
+            s.ux.pinned = false;
+            if !s.features.prefs.cursor {
+                crate::action(m, s, crate::Action::Id(7002))?;
+            }
+            s.ux.configure(m)?;
+            s.ux.save(&s.dir)
         }
         8530..=8532 | 8540..=8543 => {
             match id {
@@ -581,30 +1043,115 @@ fn decode_keys(v: &Value) -> Option<[String; 4]> {
     }
     result.try_into().ok()
 }
-fn stamp() -> u64 {
+pub(crate) fn stamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u64::MAX as u128) as u64
 }
-pub fn summary(m: &Mpv, s: &State) -> Result<(), String> {
-    let mut entries = vec![disabled(&s.display_title)];
-    for (label, key) in [
-        ("Vídeo", "video-codec"),
-        ("Color de entrada", "video-params/gamma"),
-        ("Color de salida", "video-target-params/gamma"),
-        ("Decodificador", "hwdec-current"),
-        ("Audio de salida", "audio-out-params/format"),
-        ("Canales de salida", "audio-out-params/hr-channels"),
+pub(crate) fn audio_output(m: &Mpv) -> Option<String> {
+    let f = m.get("audio-out-params/format")?;
+    let lower = f.to_ascii_lowercase();
+    if let Some(name) = lower.strip_prefix("spdif-") {
+        return Some(format!("Bitstream · {}", name.to_ascii_uppercase()));
+    }
+    if ["u8", "s16", "s32", "float", "double", "s64", "s24"]
+        .iter()
+        .any(|k| lower.starts_with(k))
+    {
+        return Some(format!("PCM · {f}"));
+    }
+    None
+}
+pub(crate) fn metrics(m: &Mpv) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    for (section, keys) in [
+        (
+            "Vídeo",
+            &[
+                ("Vídeo", "video-codec"),
+                ("Decodificador", "hwdec-current"),
+                ("Color de entrada", "video-params/gamma"),
+                ("Color de salida", "video-target-params/gamma"),
+                ("FPS", "container-fps"),
+                ("Hz", "display-fps"),
+                ("GPU", "current-vo"),
+            ][..],
+        ),
+        (
+            "Audio",
+            &[
+                ("Audio", "audio-codec-name"),
+                ("Canales de salida", "audio-out-params/hr-channels"),
+            ][..],
+        ),
+        (
+            "Rendimiento",
+            &[
+                ("A/V · s", "avsync"),
+                ("Descartes de vídeo", "frame-drop-count"),
+                ("Descartes del decodificador", "decoder-frame-drop-count"),
+                ("Caché · s", "demuxer-cache-duration"),
+            ][..],
+        ),
     ] {
-        if let Some(value) = m.get(key).filter(|v| !v.is_empty() && v != "unknown") {
-            entries.push(disabled(&format!("{} · {value}", crate::i18n::tr(label))));
+        let mut lines = Vec::new();
+        if section == "Vídeo"
+            && let (Some(w), Some(h)) = (m.get("video-params/w"), m.get("video-params/h"))
+        {
+            lines.push(format!("{w} × {h}"))
+        }
+        if section == "Audio"
+            && let Some(v) = audio_output(m)
+        {
+            lines.push(v)
+        }
+        for &(label, key) in keys {
+            if let Some(value) = m
+                .get(key)
+                .filter(|v| !matches!(v.as_str(), "" | "unknown" | "auto" | "no"))
+            {
+                let v = if let Ok(x) = value.parse::<f64>() {
+                    format!("{x:.3}")
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_string()
+                } else {
+                    value
+                };
+                lines.push(format!("{} · {v}", crate::i18n::tr(label)));
+            }
+        }
+        if !lines.is_empty() {
+            let mut header = disabled(&crate::i18n::tr(section));
+            header.emphasized = true;
+            rows.push(header);
+            rows.extend(lines.into_iter().map(|l| disabled(&l)));
         }
     }
-    entries.push(Entry::action(53, "Detalles técnicos".into()));
-    if popup::show(m, "Información de reproducción", entries)? == 53 {
-        crate::info(m, s);
+    rows
+}
+pub fn summary(m: &Mpv, s: &State) -> Result<(), String> {
+    let mut entries = vec![
+        disabled(&s.display_title),
+        Entry::action(53, "Detalles técnicos".into()),
+        Entry::action(8585, "Copiar diagnóstico".into()),
+    ];
+    entries.extend(metrics(m));
+    match popup::show_information(m, "Información de reproducción", entries)? {
+        53 => crate::info(m, s),
+        8585 => {
+            let mut lines = vec![format!("CinePlayer {}", env!("CARGO_PKG_VERSION"))];
+            lines.extend(
+                metrics(m)
+                    .into_iter()
+                    .map(|e| e.label)
+                    .filter(|l| !l.contains(['\\', '/', '\n', '\r']) || l.starts_with("A/V")),
+            );
+            windows::copy_info(crate::owner(m), &lines.join("\r\n"))?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -625,6 +1172,144 @@ mod tests {
         assert!(u.marks.is_empty());
         u.save(d.path()).unwrap();
         assert_eq!(Ux::load(d.path()).recent, u.recent);
+    }
+    #[test]
+    fn local_playlist_preserves_order_and_rejects_remote_or_recursive_entries() {
+        let base = Path::new(r"E:\Pruebas");
+        let a = parse_list(base, "\u{feff}#EXTM3U\r\nUNO ñ.mkv\nD:\\Dos.iso\n", 2).unwrap();
+        assert_eq!(a, [r"E:\Pruebas\UNO ñ.mkv", r"D:\Dos.iso"]);
+        for v in [
+            "https://host/foo",
+            "a.m3u",
+            "a.m3u8",
+            "a\nb",
+            r"\\host\media",
+            "file:///D:/a",
+            "a\0b",
+        ] {
+            assert!(parse_list(base, v, 1).is_err())
+        }
+    }
+    #[test]
+    fn deleted_rows_stay_deleted_when_another_instance_saves_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let mut u = Ux::default();
+        u.recent.push(json!({"path":"a","title":"A","updated":1}));
+        u.marks
+            .push(json!({"key":"a","path":"a","title":"A","seconds":3,"playlist":1}));
+        u.save(d.path()).unwrap();
+        let mut old = Ux::load(d.path());
+        u.recent.clear();
+        u.persist(d.path(), Some(0)).unwrap();
+        u.marks.clear();
+        u.persist(d.path(), Some(1)).unwrap();
+        old.large = true;
+        old.save(d.path()).unwrap();
+        let v = Ux::load(d.path());
+        assert!(v.large && v.marks.is_empty() && v.recent.is_empty());
+    }
+    #[test]
+    fn private_session_leaves_no_position_or_recent_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = State::new(d.path(), false);
+        s.ux.private = true;
+        s.source = "private.mkv".into();
+        s.remember_last().unwrap();
+        s.flush_history();
+        drop(s);
+        for f in ["last-video.json", "resume.json", "experience.json"] {
+            assert!(!d.path().join("config").join(f).exists())
+        }
+    }
+    #[test]
+    fn srt_changes_roundtrip_on_live_engine() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let d = tempfile::tempdir().unwrap();
+        let mut m = real_player(root);
+        let mut s = State::new(d.path(), true);
+        player::load(
+            &m,
+            &mut s,
+            root.join("verificacion/muestras/quality-pistas-qa.mkv")
+                .to_str()
+                .unwrap(),
+            None,
+        )
+        .unwrap();
+        wait_media(&mut m, &mut s);
+        m.command(&[
+            "sub-add",
+            root.join("verificacion/muestras/depth-qa.srt")
+                .to_str()
+                .unwrap(),
+            "select",
+        ])
+        .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while m.get("current-tracks/sub/codec").as_deref() != Some("subrip") {
+            m.wait(0.01);
+            assert!(std::time::Instant::now() < end);
+        }
+        let keys = [
+            "sub-outline-size",
+            "sub-shadow-offset",
+            "sub-back-color",
+            "sub-line-spacing",
+            "sub-margin-x",
+            "sub-border-style",
+        ];
+        let initial = keys.map(|k| m.get(k));
+        for id in [7205, 7215, 7223, 7231, 7242] {
+            crate::playback_features::action(&m, &mut s, id).unwrap();
+        }
+        assert_eq!(s.features.prefs.style, [5, 5, 3, 1, 2]);
+        assert_eq!(m.get("sub-border-style").as_deref(), Some("background-box"));
+        crate::playback_features::action(&m, &mut s, 7131).unwrap();
+        assert_eq!(keys.map(|k| m.get(k)), initial);
+    }
+    #[test]
+    fn numeric_seek_accepts_minutes_and_validates_fields() {
+        assert_eq!(entered_time("9000"), Some(5400.0));
+        assert_eq!(entered_time("012436"), Some(5076.0));
+        for bad in ["", "9x", "0060", "016000", "1234567"] {
+            assert_eq!(entered_time(bad), None);
+        }
+    }
+    #[test]
+    fn queue_consumes_only_confirmed_item() {
+        let mut u = Ux {
+            queue: vec!["A".into(), "B".into()],
+            pending_queue: Some((1, "B".into())),
+            ..Default::default()
+        };
+        u.confirm_queue("A");
+        assert_eq!(u.queue.len(), 2);
+        u.pending_queue = Some((1, "B".into()));
+        u.confirm_queue("B");
+        assert_eq!(u.queue, ["A"]);
+        let mixed = "E:/3D/film.mkv".to_owned();
+        u.queue.push(mixed.clone());
+        u.pending_queue = Some((1, mixed));
+        u.confirm_queue(r"E:\3D\film.mkv");
+        assert_eq!(u.queue, ["A"]);
+        let index = r"E:\Film\BDMV\index.bdmv".to_string();
+        u.queue.push(index.clone());
+        u.pending_queue = Some((1, index));
+        u.confirm_queue(r"E:\Film");
+        assert_eq!(u.queue, ["A"]);
+    }
+    #[test]
+    fn iso_marks_do_not_collide_across_playlists() {
+        let d = tempfile::tempdir().unwrap();
+        let mut u = Ux::default();
+        for t in [10, 11, 10] {
+            u.marks =
+                vec![json!({"key":"iso","path":"x.iso","title":"X","seconds":42,"playlist":t})];
+            u.save(d.path()).unwrap();
+        }
+        let v = Ux::load(d.path());
+        assert_eq!(v.marks.len(), 2);
+        assert_eq!(v.markers("x.iso", 11), [42.0]);
     }
     #[test]
     fn time_labels_handle_invalid_and_long_positions() {
@@ -830,6 +1515,43 @@ mod tests {
                 old.sub_scale
             );
         }
+    }
+    #[test]
+    fn async_queue_preserves_failed_item_and_commits_on_real_load() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let d = tempfile::tempdir().unwrap();
+        let mut m = real_player(root);
+        let mut s = State::new(d.path(), false);
+        let missing = d.path().join("missing.mkv").to_string_lossy().into_owned();
+        let good = root
+            .join("verificacion/muestras/quality-pistas-qa.mkv")
+            .to_string_lossy()
+            .into_owned();
+        s.ux.queue = vec![missing.clone(), good.clone()];
+        s.ux.autoplay = true;
+        assert!(queue_next(&m, &mut s).unwrap());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            m.wait(0.01);
+            if player::poll_loading(&m, &mut s).is_err() {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+        }
+        assert_eq!(s.ux.queue.len(), 2);
+        play_queued(&m, &mut s, 1).unwrap();
+        player::cancel_opening(&m, &mut s).unwrap();
+        assert_eq!(s.ux.queue.len(), 2);
+        play_queued(&m, &mut s, 1).unwrap();
+        while player::loading(&s) {
+            m.wait(0.01);
+            player::poll_loading(&m, &mut s).unwrap();
+            assert!(std::time::Instant::now() < until);
+        }
+        wait_media(&mut m, &mut s);
+        loaded(&m, &mut s).unwrap();
+        assert_eq!(s.ux.queue, [missing]);
+        assert_eq!(Path::new(&s.source), Path::new(&good));
     }
     #[test]
     fn precise_time_editor_and_invalid_iso_open_keep_the_current_movie() {

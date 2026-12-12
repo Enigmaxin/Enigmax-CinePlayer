@@ -12,6 +12,7 @@ mp.add_periodic_timer(5,function()
     local duration=mp.get_property_number('duration')
     if pos and duration then mp.set_property('user-data/enigmax-checkpoint',table.concat({tostring(pos),tostring(duration),mp.get_property('path','')},'|')) end
 end)
+local large_controls=false
 local projection = 'mono'
 local cursor_enabled = true
 local last_cursor
@@ -63,7 +64,7 @@ local function cursor_draw(moved)
     end
     if not u then cursor_remove();return end
     local data={}
-    local size=math.max(16,math.min(36,h/45))
+    local size=large_controls and math.max(24,math.min(48,h/32)) or math.max(16,math.min(36,h/45))
     for _,r in ipairs(views) do
         local sx,sy=math.max(6,math.floor(size*r[3]/w)),math.max(6,math.floor(size*r[4]/h))
         local px,py=math.floor(r[1]+u*r[3]),math.floor(r[2]+v*r[4])
@@ -82,7 +83,7 @@ local health_timer=mp.add_periodic_timer(2,function()
 end)
 health_timer:kill()
 local visible, dragging, pinned = false, false, false
-local hide_delay,large_controls=0.45,false
+local hide_delay=0.45
 local popup_open = false
 local modal_target
 local volume_until, volume_feedback = 0, 0
@@ -325,9 +326,9 @@ local function queue_modal_move()
         end)
     end
 end
-mp.set_key_bindings({
+local popup_keys={
     {'mbtn_left',function()modal_input('up')end,function()modal_input('down')end},
-    {'mbtn_left_dbl','ignore'},
+    {'mbtn_left_dbl',function()modal_input('double')end},
     {'mbtn_right',function()modal_input('close')end},
     {'mouse_move',queue_modal_move},
     {'wheel_up',function()modal_input('wheelup')end},
@@ -342,7 +343,13 @@ mp.set_key_bindings({
     {'Alt+LEFT',function()modal_input('back')end},
     {'RIGHT',function()modal_input('right')end},
     {'ENTER',function()modal_input('enter')end},
-},'enigmax_popup','force')
+ }
+for i=0,9 do
+    local message='digit'..i
+    table.insert(popup_keys,{tostring(i),function() modal_input(message) end})
+    table.insert(popup_keys,{'KP'..i,function() modal_input(message) end})
+end
+mp.set_key_bindings(popup_keys,'enigmax_popup','force')
 mp.disable_key_bindings('enigmax_popup')
 mp.register_script_message('stereo-popup',function(client)
     modal_target=client~='' and client or nil
@@ -420,3 +427,56 @@ end)
 mp.register_event('shutdown',function() hide() end)
 areas()
 mp.commandv('script-message-to',target,'controls-ready')
+
+-- Timers only live while explicitly requested.
+local sleep_pause
+mp.register_script_message('sleep-pause',function(value)
+    if sleep_pause then sleep_pause:kill(); sleep_pause=nil end
+    local sec=tonumber(value)
+    if sec and sec>0 and sec<=7200 then
+        sleep_pause=mp.add_timeout(sec,function() mp.set_property_bool('pause',true);sleep_pause=nil end)
+    end
+end)
+local last_sub
+mp.register_event('start-file',function() last_sub=nil end)
+mp.set_key_bindings({{'Ctrl+v',function()
+    if popup_open or disc_menu() then return end
+    local id=mp.get_property_number('sid')
+    if id and id>0 then last_sub=id;mp.set_property('sid','no');return end
+    local first
+    for _,track in ipairs(mp.get_property_native('track-list',{})) do
+        if track.type=='sub' then
+            first=first or track.id
+            if track.id==last_sub then first=last_sub;break end
+        end
+    end
+    if first then mp.set_property_number('sid',first) end
+end}},'enigmax_sub_toggle','force')
+mp.enable_key_bindings('enigmax_sub_toggle')
+
+-- Opt in per external SRT. A changed file must be stable for two samples.
+local watcher
+local function stop_watch()
+    if watcher then watcher:kill();watcher=nil;mp.set_property('user-data/enigmax-watch-srt','no') end
+end
+mp.register_event('end-file',stop_watch)
+mp.register_script_message('watch-srt',function()
+    if watcher then stop_watch();return end
+    local path=mp.get_property('current-tracks/sub/external-filename','')
+    local id=mp.get_property_number('sid')
+    if not id or not path:lower():match('%.srt$') or path:find('://',1,true) then return end
+    local function stamp()
+        local st=utils.file_info(path)
+        if st and st.is_file and st.size>0 then return tostring(st.mtime)..'/'..tostring(st.size) end
+    end
+    local previous,candidate=stamp(),nil
+    watcher=mp.add_periodic_timer(1,function()
+        if path~=mp.get_property('current-tracks/sub/external-filename','') or id~=mp.get_property_number('sid') then stop_watch();return end
+        local current=stamp()
+        if current and current~=previous and current==candidate then
+            previous=current;mp.commandv('sub-reload',tostring(id))
+        end
+        candidate=current
+    end)
+    mp.set_property('user-data/enigmax-watch-srt','yes')
+end)

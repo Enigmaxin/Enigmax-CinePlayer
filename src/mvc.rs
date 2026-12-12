@@ -330,6 +330,7 @@ impl Drop for Cancellation {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Validate,
     Menu,
     MenuRuntime,
     Titles,
@@ -341,6 +342,7 @@ pub struct Prepared {
     engine: Engine,
 }
 pub enum Completion {
+    Validated(std::path::PathBuf, bool, Option<String>),
     Menu(crate::disc_menu::Info),
     Titles(Vec<Title>),
     Stream(Prepared),
@@ -488,7 +490,16 @@ impl Loader {
                         }
                         slot.job.take().unwrap()
                     };
-                    let result = if job.kind == Kind::MenuRuntime {
+                    let result = if job.kind == Kind::Validate {
+                        std::path::absolute(&job.path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|path| {
+                                let path = crate::disc_menu::source(&path);
+                                let metadata = path.metadata().map_err(|e| e.to_string())?;
+                                let key = cineplayer_core::history::History::identity(&path);
+                                Ok(Completion::Validated(path, metadata.is_dir(), key))
+                            })
+                    } else if job.kind == Kind::MenuRuntime {
                         crate::disc_menu::inspect_navigation(&engine.runtime, &job.path)
                             .map(Completion::Menu)
                     } else if job.kind == Kind::Menu {

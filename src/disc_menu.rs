@@ -11,6 +11,7 @@ pub struct Info {
     pub java: bool,
     pub stereo: bool,
     pub java_ready: bool,
+    pub count: u32,
 }
 #[derive(Default)]
 pub struct Session {
@@ -100,6 +101,7 @@ unsafe fn metadata(d: &Disc) -> Info {
                         .as_ref()
                         .is_some_and(|t| t.interactive != 0 || t.java != 0)
                 }),
+        count: d.count,
         java: d.java != 0,
         stereo: d.stereo != 0,
         java_ready: d.jvm != 0 && d.java_handled != 0,
@@ -211,6 +213,11 @@ pub fn launch(m: &Mpv, s: &mut State, path: &str, destination: Destination) -> R
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("Ruta de aplicación desconocida")?;
     let mut command = Command::new(&exe);
+    if s.ux.private {
+        command.env("ENIGMAX_PRIVATE", "1");
+    } else {
+        command.env_remove("ENIGMAX_PRIVATE");
+    }
     let menu = matches!(destination, Destination::Menu);
     for key in [
         "TEMP",
@@ -292,7 +299,19 @@ pub fn choose(m: &Mpv, s: &mut State, path: &str, info: Info) -> Result<bool, St
     let choice = crate::windows::choose(
         m,
         "¿Cómo quieres abrir el disco?",
-        &crate::i18n::tr(detail),
+        &format!(
+            "{} · {}{}",
+            crate::i18n::tr(detail),
+            Path::new(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            if info.count > 0 && info.count <= 65535 {
+                format!(" · {} {}", info.count, crate::i18n::tr("Títulos"))
+            } else {
+                String::new()
+            }
+        ),
         &[
             (7401, "Abrir menú original"),
             (7402, "Reproducir película directamente"),
@@ -595,6 +614,7 @@ mod tests {
                 java: true,
                 stereo: true,
                 java_ready: false,
+                count: 0,
             },
             Info::default(),
         ] {

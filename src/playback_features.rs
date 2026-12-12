@@ -14,6 +14,7 @@ pub struct Preferences {
     pub deinterlace: bool,
     pub sub_scale: f64,
     pub sub_color: String,
+    pub style: [u8; 5],
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -25,6 +26,7 @@ impl Default for Preferences {
             audio_mode: 0,
             deinterlace: false,
             sub_scale: 1.0,
+            style: [0; 5],
             sub_color: "#FFFFFF".into(),
         }
     }
@@ -45,7 +47,12 @@ impl Preferences {
                 *dest = b;
             }
         }
-        p.track_rule = v["track_rule"].as_u64().filter(|n| *n <= 2).unwrap_or(0) as u8;
+        if let Ok(style) = serde_json::from_value::<[u8; 5]>(v["srt_style"].clone())
+            && style.iter().all(|n| *n <= 5)
+        {
+            p.style = style;
+        }
+        p.track_rule = v["track_rule"].as_u64().filter(|n| *n <= 4).unwrap_or(0) as u8;
         p.audio_mode = v["audio_mode"].as_u64().filter(|n| *n <= 2).unwrap_or(0) as u8;
         p.sub_scale = v["sub_scale"]
             .as_f64()
@@ -61,7 +68,7 @@ impl Preferences {
     fn encode(&self) -> Value {
         json!({"version":1,"adaptive":self.adaptive,"refresh":self.refresh,"cursor":self.cursor,
             "track_rule":self.track_rule,"audio_mode":self.audio_mode,"deinterlace":self.deinterlace,
-            "sub_scale":self.sub_scale,"sub_color":self.sub_color})
+            "srt_style":self.style,"sub_scale":self.sub_scale,"sub_color":self.sub_color})
     }
 }
 
@@ -111,6 +118,7 @@ pub struct Features {
     cache_cap: u64,
     cache_seconds: f64,
     cache_low: bool,
+    style_defaults: Option<Vec<String>>,
     applied_audio: Option<(u8, u8)>,
     pub status: String,
     screen: String,
@@ -129,6 +137,7 @@ impl Default for Features {
             cache_cap: 0,
             cache_seconds: 2.0,
             cache_low: false,
+            style_defaults: None,
             applied_audio: None,
             status: String::new(),
             screen: String::new(),
@@ -243,6 +252,44 @@ impl Features {
             m.set(k, &v)?;
         }
         m.set("sub-ass-style-overrides", "")?;
+        let style = if subtitle_is_srt(m) { p.style } else { [0; 5] };
+        if style != [0; 5] || self.style_defaults.is_some() {
+            let keys = [
+                "sub-outline-size",
+                "sub-shadow-offset",
+                "sub-back-color",
+                "sub-line-spacing",
+                "sub-margin-x",
+                "sub-border-style",
+            ];
+            if self.style_defaults.is_none() {
+                self.style_defaults = Some(
+                    keys.iter()
+                        .map(|k| m.get(k).ok_or_else(|| k.to_string()))
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            if let Some(defaults) = &self.style_defaults {
+                for (i, key) in keys.into_iter().enumerate() {
+                    let level = style[if i == 5 { 2 } else { i }];
+                    let value = if level == 0 {
+                        defaults[i].clone()
+                    } else {
+                        match i {
+                            2 => format!("#{:02X}000000", level * 40),
+                            3 => (level * 2).to_string(),
+                            4 => (level * 24).to_string(),
+                            5 => "background-box".into(),
+                            _ => (level - 1).to_string(),
+                        }
+                    };
+                    m.set(key, &value)?;
+                }
+            }
+            if style == [0; 5] {
+                self.style_defaults = None;
+            }
+        }
         m.set("deinterlace", if p.deinterlace { "auto" } else { "no" })?;
         let filter = match (passthrough, p.audio_mode) {
             (0, 1) => Some(
@@ -370,7 +417,7 @@ pub fn menu(root: &windows::Menu, s: &State) -> Result<(), String> {
     )?;
     menu.item(7001, "Igualar frecuencia de fotogramas", p.refresh)?;
     menu.item(7002, "Cursor estereoscópico", p.cursor)?;
-    menu.item(7003, "Desentrelazado automático", p.deinterlace)?;
+    menu.item(8586, "Herramientas…", false)?;
     root.submenu("Reproducción", menu)
 }
 pub fn audio_menu(root: &windows::Menu, s: &State) -> Result<(), String> {
@@ -499,9 +546,49 @@ pub fn edit_subtitle_aspect(m: &Mpv, s: &mut State, id: u32) -> Result<bool, Str
         s,
         "Aspecto de subtítulos",
         std::time::Duration::ZERO,
-        |m, _| subtitle_panel_entries(m),
+        |m, s| {
+            let mut rows = subtitle_panel_entries(m)?;
+            if subtitle_is_srt(m) {
+                let reset = rows.pop().unwrap();
+                for (i, label) in [
+                    "Contorno",
+                    "Sombra",
+                    "Fondo",
+                    "Interlineado",
+                    "Margen lateral",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let n = s.features.prefs.style[i] as u32;
+                    let first = 7200 + i as u32 * 10;
+                    let value = if n == 0 {
+                        crate::i18n::tr("Original").into_owned()
+                    } else {
+                        match i {
+                            2 => format!("{} %", n * 4000 / 255),
+                            3 => format!("{}", n * 2),
+                            4 => format!("{}", n * 24),
+                            _ => format!("{}", n - 1),
+                        }
+                    };
+                    let mut row = crate::popup::Entry::action(
+                        first,
+                        format!("{} · {value}", crate::i18n::tr(label)),
+                    );
+                    row.controls = Some([
+                        (n > 0).then_some(first + n - 1),
+                        (n < 5).then_some(first + n + 1),
+                        Some(first),
+                    ]);
+                    rows.push(row);
+                }
+                rows.push(reset);
+            }
+            Ok(rows)
+        },
         |m, s, choice| {
-            if choice == 7131 {
+            if choice == 7131 || (7200..7250).contains(&choice) {
                 action(m, s, choice)
             } else {
                 apply_subtitle_aspect(m, s, choice)
@@ -726,11 +813,15 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
         7001 => p.refresh = !p.refresh,
         7002 => p.cursor = !p.cursor,
         7003 => p.deinterlace = !p.deinterlace,
-        7010..=7012 => p.track_rule = (id - 7010) as u8,
+        7200..=7245 if (id % 10) <= 5 && subtitle_is_srt(m) => {
+            p.style[((id - 7200) / 10) as usize] = (id % 10) as u8
+        }
+        7010..=7014 => p.track_rule = (id - 7010) as u8,
         7020..=7022 => p.audio_mode = (id - 7020) as u8,
         7100..=7107 => p.sub_scale = SUB_SCALES[(id - 7100) as usize],
         7120..=7125 => p.sub_color = COLORS[(id - 7120) as usize].1.into(),
         7131 => {
+            p.style = [0; 5];
             p.sub_scale = 1.0;
             p.sub_color = "#FFFFFF".into();
             s.prefs.sub_pos = 100;
@@ -947,6 +1038,79 @@ pub fn screen_and_tracks(m: &Mpv, s: &mut State, loaded: bool) -> Result<(), Str
 fn select_tracks(rows: &[Value], rule: u8) -> Vec<(&'static str, i64)> {
     if rule == 0 {
         return vec![];
+    }
+    if rule == 3 || rule == 4 {
+        let lang = |v: &Value| {
+            v["lang"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .replace('_', "-")
+        };
+        let rank = |v: &Value| match lang(v).as_str() {
+            "es-es" | "spa-es" => {
+                if rule == 3 {
+                    4
+                } else {
+                    3
+                }
+            }
+            "es-419" | "es-mx" | "es-ar" | "es-co" | "es-cl" | "spa-419" => {
+                if rule == 4 {
+                    4
+                } else {
+                    3
+                }
+            }
+            "es" | "spa" | "esp" => 2,
+            _ if v["original"] == true => 1,
+            _ => 0,
+        };
+        let mut result = vec![];
+        if let Some((_, track)) = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r["type"] == "audio"
+                    && r["id"].is_i64()
+                    && r["commentary"] != true
+                    && r["visual-impaired"] != true
+                    && r["hearing-impaired"] != true
+            })
+            .max_by_key(|(i, r)| {
+                let score = rank(r);
+                (
+                    score,
+                    score > 0
+                        && matches!(
+                            r["codec"].as_str(),
+                            Some("truehd" | "flac" | "alac" | "mlp")
+                        ),
+                    if score == 0 {
+                        0
+                    } else {
+                        r["demux-channel-count"].as_u64().unwrap_or(0)
+                    },
+                    std::cmp::Reverse(*i),
+                )
+            })
+        {
+            result.push(("aid", track["id"].as_i64().unwrap()));
+            let target = lang(track);
+            let sid = rows
+                .iter()
+                .filter(|r| {
+                    r["type"] == "sub"
+                        && r["forced"] == true
+                        && !target.is_empty()
+                        && (lang(r) == target || (rank(track) >= 2 && rank(r) >= 2))
+                })
+                .max_by_key(|r| (lang(r) == target, rank(r)))
+                .and_then(|r| r["id"].as_i64())
+                .unwrap_or(-2);
+            result.push(("sid", sid));
+        }
+        return result;
     }
     let spanish = |v: &&Value| {
         v["lang"].as_str().is_some_and(|s| {
@@ -1288,6 +1452,18 @@ mod tests {
             cache_budget(100_000_000.0, false, true).0
                 > cache_budget(100_000_000.0, false, false).0
         );
+    }
+    #[test]
+    fn regional_audio_priority_respects_flags_and_forced_subs() {
+        let rows = vec![
+            json!({"id":1,"type":"audio","lang":"es-ES","commentary":true}),
+            json!({"id":2,"type":"audio","lang":"es-MX"}),
+            json!({"id":3,"type":"audio","lang":"es-ES"}),
+            json!({"id":4,"type":"sub","lang":"es-ES","forced":true}),
+            json!({"id":5,"type":"sub","lang":"es-MX","forced":true}),
+        ];
+        assert_eq!(select_tracks(&rows, 3), vec![("aid", 3), ("sid", 4)]);
+        assert_eq!(select_tracks(&rows, 4), vec![("aid", 2), ("sid", 5)]);
     }
     #[test]
     fn language_rules_do_not_guess_original_from_spanish_or_select_unforced() {

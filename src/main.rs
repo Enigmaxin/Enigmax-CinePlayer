@@ -338,6 +338,10 @@ fn track_menus(m: &Mpv, s: &State) -> Result<TrackMenus, String> {
     let tracks = windows::Menu::new()?;
     let subs = windows::Menu::new()?;
     tracks.label("Audio")?;
+    if let Some(output) = ux::audio_output(m) {
+        let requested = ["PCM", "S/PDIF", "HDMI"][s.passthrough.min(2) as usize];
+        tracks.label(&format!("{requested} → {output}"))?;
+    }
     tracks.separator();
     subs.label("Subtítulos")?;
     subs.separator();
@@ -386,11 +390,84 @@ fn track_menus(m: &Mpv, s: &State) -> Result<TrackMenus, String> {
         tracks.label("Este archivo no contiene pistas de audio")?;
     }
     subs.separator();
-    subs.item(2, "Añadir subtítulos…", false)?;
+    subs.item(2, "Añadir subtítulos…\tCtrl+S", false)?;
 
     tracks.separator();
+    let audio = windows::Menu::new()?;
+    for (id, label, value) in [
+        (40, "TV / altavoces: decodificar a PCM", 0),
+        (41, "Salida Óptica/Coaxial", 1),
+        (42, "Salida Bitstream HDMI", 2),
+    ] {
+        audio.item(id, label, s.passthrough == value)?;
+    }
+    tracks.submenu("Salida de audio", audio)?;
+
+    let devices = windows::Menu::new()?;
+    devices.item(
+        100,
+        "Dispositivo predeterminado de Windows",
+        s.device.is_empty(),
+    )?;
+    actions.push((100, Action::Device("auto".into())));
+    let devices_json: serde_json::Value =
+        serde_json::from_str(&m.get("audio-device-list").unwrap_or_default()).unwrap_or_default();
+    for (i, d) in devices_json
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+        .enumerate()
+    {
+        if let Some(name) = d["name"]
+            .as_str()
+            .filter(|n| !n.is_empty() && *n != "auto")
+            .map(str::to_owned)
+        {
+            let label = d["description"].as_str().unwrap_or(&name);
+            let id = 101 + i as u32;
+            devices.literal_item(id, label, s.device == name)?;
+            actions.push((id, Action::Device(name)));
+        }
+    }
+    tracks.submenu("Dispositivo de sonido", devices)?;
     playback_features::audio_menu(&tracks, s)?;
+    let language = windows::Menu::new()?;
+    for (i, key) in [
+        "Automático",
+        "Español · forzados",
+        "Versión original · subtítulos en español",
+        "Español (España)",
+        "Español (Latinoamérica)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        language.item(
+            7010 + i as u32,
+            key,
+            s.features.prefs.track_rule as usize == i,
+        )?;
+    }
+    tracks.submenu("Idioma preferido", language)?;
     playback_features::subtitle_menu(&subs, m)?;
+    if m.get("current-tracks/sub/external-filename")
+        .is_some_and(|p| p.to_ascii_lowercase().ends_with(".srt"))
+    {
+        subs.item(
+            8587,
+            "Recargar SRT al cambiar",
+            m.user_data("user-data/enigmax-watch-srt").as_deref() == Some("yes"),
+        )?;
+    }
+    if s.input_layout(m).packed() {
+        let stereo = windows::Menu::new()?;
+        for (i, mode) in cineplayer_core::ass3d::Mode::ALL.iter().enumerate() {
+            stereo.item(1100 + i as u32, mode.label(), s.prefs.ass_mode == *mode)?;
+        }
+        stereo.item(1104, "Información de detección ASS", false)?;
+        subs.submenu("Subtítulos 3D", stereo)?;
+    }
     actions.push((2, Action::Id(2)));
     for i in 0..player::SUB_POSITIONS.len() {
         let id = player::SUB_POSITION_FIRST + i as u32;
@@ -418,7 +495,13 @@ fn choose_track(m: &Mpv, s: &mut State, sub: bool) -> Result<(), String> {
         }
         if let Some((_, a)) = actions.into_iter().find(|(n, _)| *n == id) {
             action(m, s, a)?;
-        } else if (7100..=7131).contains(&id) || (7020..=7022).contains(&id) {
+        } else if (40..=42).contains(&id)
+            || (7100..=7131).contains(&id)
+            || id == 8587
+            || (1100..=1104).contains(&id)
+            || (7010..=7014).contains(&id)
+            || (7020..=7022).contains(&id)
+        {
             action(m, s, Action::Id(id))?;
         }
         return Ok(());
@@ -428,11 +511,35 @@ type MenuActions = Vec<(u32, Action)>;
 fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, MenuActions), String> {
     let root = windows::Menu::new()?;
     root.item(1, "Abrir vídeo…\tCtrl+O", false)?;
+    root.item(8582, "Abrir carpeta Blu-ray / UHD…", false)?;
+    root.item(8501, "Abrir recientes", false)?;
+    root.separator();
     ux::navigation(&root, s)?;
-    root.item(2, "Añadir subtítulos…\tCtrl+S", false)?;
+
     disc_menu::add_menu(&root, s)?;
     root.separator();
-    player::menu(&root, m, s, !remaining)?;
+    let compact = remaining
+        && m.get("osd-width")
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|w| w < 800);
+    player::menu(
+        &root,
+        m,
+        s,
+        !remaining || compact || (!s.source.is_empty() && !s.effective(m).packed()),
+    )?;
+    if compact {
+        if m.get("chapter-list/count")
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|n| n > 0)
+        {
+            root.item(8571, "Ir a un capítulo", false)?;
+        }
+        if s.effective(m).packed() {
+            root.item(8572, "Intercambiar ojos izquierdo / derecho", false)?;
+        }
+    }
+    let image = windows::Menu::new()?;
     let ar = windows::Menu::new()?;
     for (id, label, aspect) in [
         (20, "Original", None),
@@ -444,7 +551,7 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
     ] {
         ar.item(id, label, s.prefs.aspect == aspect)?;
     }
-    root.submenu("Relación de aspecto final", ar)?;
+    image.submenu("Relación de aspecto final", ar)?;
     let hdr = windows::Menu::new()?;
     hdr.item(
         30,
@@ -452,46 +559,21 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
         !s.hdr_sdr,
     )?;
     hdr.item(31, "Convertir siempre a SDR", s.hdr_sdr)?;
-    root.submenu("Color / HDR", hdr)?;
-    root.submenu("Calidad / consumo", player::quality_menu(s)?)?;
-    playback_features::menu(&root, s)?;
-    let audio = windows::Menu::new()?;
-    for (id, label, value) in [
-        (40, "TV / altavoces: decodificar a PCM", 0),
-        (41, "Salida Óptica/Coaxial", 1),
-        (42, "Salida Bitstream HDMI", 2),
-    ] {
-        audio.item(id, label, s.passthrough == value)?;
-    }
-    root.submenu("Salida de audio", audio)?;
-    let mut actions = Vec::new();
-    let devices = windows::Menu::new()?;
-    devices.item(
-        100,
-        "Dispositivo predeterminado de Windows",
-        s.device.is_empty(),
+    image.submenu("Color / HDR", hdr)?;
+    image.submenu("Calidad / consumo", player::quality_menu(s)?)?;
+    image.item(
+        7003,
+        "Desentrelazado automático",
+        s.features.prefs.deinterlace,
     )?;
-    actions.push((100, Action::Device("auto".into())));
-    let n = m
-        .get("audio-device-list/count")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0)
-        .min(128);
-    for i in 0..n {
-        if let Some(name) = m.get(&format!("audio-device-list/{i}/name")) {
-            if name == "auto" {
-                continue;
-            }
-            let label = m
-                .get(&format!("audio-device-list/{i}/description"))
-                .unwrap_or_else(|| name.clone());
-            let id = 101 + i as u32;
-            devices.literal_item(id, &label, s.device == name)?;
-            actions.push((id, Action::Device(name)));
-        }
-    }
-    root.submenu("Dispositivo de sonido", devices)?;
-    if !remaining {
+    let profile = windows::Menu::new()?;
+    profile.item(7030, "Guardar en esta pantalla", false)?;
+    profile.item(7031, "Olvidar esta pantalla", false)?;
+    image.submenu("Perfil de pantalla / pistas", profile)?;
+    root.submenu("Imagen", image)?;
+    playback_features::menu(&root, s)?;
+    let mut actions = Vec::new();
+    if !remaining || compact {
         let (tracks, subs, track_actions) = track_menus(m, s)?;
         actions.extend(track_actions);
         root.submenu("Pista de audio", tracks)?;
@@ -505,7 +587,7 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
         m.get("fullscreen").as_deref() == Some("yes"),
     )?;
     root.item(52, "Ventana al tamaño original\t1", false)?;
-    root.item(53, "Información de reproducción", false)?;
+    root.item(8569, "Información de reproducción", false)?;
     root.item(54, "Ayuda\tF1", false)?;
     root.submenu("Configuración", configuration_menu(s)?)?;
     let about = windows::Menu::new()?;
@@ -549,10 +631,7 @@ fn open(m: &Mpv, s: &mut State, sub: bool) -> Result<(), String> {
         if sub {
             m.command(&["sub-add", value, "select"])?;
         } else {
-            s.cancel_startup(m)?;
-            s.capture_position(m);
-            s.new_open();
-            player::load(m, s, value, None)?;
+            player::open_media(m, s, value)?;
         }
     }
     Ok(())
@@ -721,6 +800,8 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             return Ok(());
         }
         Action::Id(id) => match id {
+            8571 => return chapter_navigation(m, None),
+            8572 => return player::action(m, s, 1024),
             8554 => return player::choose_graphic_view(m, s),
             ux::FIRST..=ux::LAST => return ux::action(m, s, id),
             7411 => return disc_menu::quick_menu(m, s),
@@ -883,6 +964,7 @@ fn run() -> Result<(), String> {
         "user-data/enigmax-health",
         "user-data/enigmax-checkpoint",
         "user-data/enigmax-cursor",
+        "audio-device-list",
     ]
     .iter()
     .enumerate()
@@ -913,6 +995,7 @@ fn run() -> Result<(), String> {
         updater::start(m.shutdown_signal());
     }
     let mut output = None;
+    state.ux.private = std::env::var_os("ENIGMAX_PRIVATE").is_some();
     state.disc.worker = disc_session;
     if disc_direct {
         state.disc.decision = Some(
@@ -1022,17 +1105,20 @@ fn run() -> Result<(), String> {
         state.begin_startup(&m)?;
     } else if let Some(file) = file {
         let path = std::path::absolute(file).map_err(|e| e.to_string())?;
-        if !path.is_file() && !path.is_dir() {
+        if probe && !path.is_file() && !path.is_dir() {
             return Err(format!("No existe el archivo: {}", path.display()));
         }
         let path = path.to_str().ok_or("Ruta Unicode inválida")?;
         if probe && std::env::var_os("ENIGMAX_PROBE_DIRECT").is_some() {
             m.command(&["loadfile", path, "replace"])?;
-        } else {
+        } else if disc_direct {
+            // The parent process already resolved the menu/movie choice.
             player::load(&m, &mut state, path, None)?;
+        } else {
+            player::open_media(&m, &mut state, path)?;
         }
     } else if !probe {
-        controls.idle_draw(&m)?;
+        controls.idle_draw(&m, &state)?;
     }
     let started = Instant::now();
     let play_seconds = std::env::var("ENIGMAX_PROBE_PLAY_SECONDS")
@@ -1278,6 +1364,27 @@ fn run() -> Result<(), String> {
         if id == 17 {
             state.restore_window(&m);
         }
+        if id == 22
+            && reply.0 == 111
+            && !probe
+            && !state.device.is_empty()
+            && !state.pending_load
+            && let Ok(devices) = serde_json::from_str::<Vec<serde_json::Value>>(
+                &m.get("audio-device-list").unwrap_or_default(),
+            )
+            && devices.iter().any(|d| {
+                d["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("wasapi/"))
+            })
+            && !devices.iter().any(|d| d["name"] == state.device)
+        {
+            // Never route an encoded stream to an unverified device.
+            if state.passthrough == 0 && m.set("audio-device", "auto").is_ok() {
+                state.device.clear();
+            }
+            let _ = text(&m, &i18n::tr("Dispositivo desconectado"));
+        }
         if id == 22 && reply.0 == 110 {
             controls::Controls::cursor(
                 &m,
@@ -1433,7 +1540,7 @@ fn run() -> Result<(), String> {
                 }
                 "playback-health" => playback_features::screen_and_tracks(&m, &mut state, false),
                 "open" => open(&m, &mut state, false),
-                "idle-draw" => controls.idle_draw(&m),
+                "idle-draw" => controls.idle_draw(&m, &state),
                 "idle-click" => {
                     let point = client_args
                         .get(1)
@@ -2200,7 +2307,8 @@ mod tests {
             assert!(configuration_actions.contains_key(&id));
         }
         let navigation = items.iter().find(|e| e.label == "Navegación").unwrap();
-        assert!(navigation.children.iter().any(|e| e.id == 8501));
+        assert!(items.iter().any(|e| e.id == 8501));
+        assert!(!navigation.children.iter().any(|e| e.id == 8501));
         let playback = items.iter().find(|e| e.label == "Reproducción").unwrap();
         assert_eq!(playback.children.iter().filter(|e| e.enabled).count(), 4);
         let audio_items = audio.entries().unwrap();
@@ -2272,7 +2380,14 @@ mod tests {
             all, toolbar,
             "An action was omitted or renamed in one access path"
         );
-        let labels = full.labels();
+        let labels: Vec<_> = items
+            .iter()
+            .find(|e| e.label == "Imagen")
+            .unwrap()
+            .children
+            .iter()
+            .map(|e| e.label.clone())
+            .collect();
         let hdr = labels.iter().position(|l| l == "Color / HDR").unwrap();
         assert_eq!(labels[hdr + 1], "Calidad / consumo");
         assert!(

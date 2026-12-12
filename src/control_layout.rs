@@ -94,7 +94,11 @@ impl Layout {
                 })
             .max(18),
         );
-        let inset = (width / 60).clamp(8, 36);
+        let inset = if large && width >= 960 {
+            width / 15
+        } else {
+            (width / 60).clamp(8, 36)
+        };
         let padding = (panel / 7).min(width / 24).max(4);
         let margin = inset + padding;
         let gap = (size / 5).max(6);
@@ -102,7 +106,7 @@ impl Layout {
         let time_space = if width >= 600 { size * 3 } else { 0 };
         let seek = Rect {
             x: margin + time_space,
-            y: panel * 24 / 100,
+            y: panel * 28 / 100,
             w: width - 2 * (margin + time_space),
             h: (panel / 6).max(12),
         };
@@ -173,7 +177,9 @@ impl Layout {
             ),
             (
                 Button::Subtitles,
-                if width >= 800 && width >= size * 12 {
+                if width >= 1200 && width >= size * 32 {
+                    size * 3
+                } else if width >= 800 && width >= size * 12 {
                     size * 2
                 } else {
                     size
@@ -181,7 +187,9 @@ impl Layout {
             ),
             (
                 Button::Audio,
-                if width >= 800 && width >= size * 12 {
+                if width >= 1200 && width >= size * 32 {
+                    size * 3
+                } else if width >= 800 && width >= size * 12 {
                     size * 2
                 } else {
                     size
@@ -233,6 +241,39 @@ impl Layout {
                     h: size.min(panel - row - 3),
                 },
             ));
+        }
+        // Preserve the same coordinates for drawing, hit testing and popup anchoring.
+        if width >= 800 {
+            use Button::*;
+            let left = [Mute, Volume, DiscMenu, Chapters];
+            let center = [PreviousChapter, Back, Play, Forward, NextChapter];
+            let end = [
+                Info, Swap, Parallax, Stereo, Audio, Subtitles, Options, Fullscreen,
+            ];
+            let span = |group: &[Button]| {
+                regions
+                    .iter()
+                    .filter(|(b, _)| group.contains(b))
+                    .map(|(_, r)| r.w + gap)
+                    .sum::<i32>()
+            };
+            let (lw, cw, rw) = (span(&left), span(&center), span(&end));
+            let right_start = width - margin - rw + gap;
+            if margin + lw + cw <= right_start {
+                let middle = ((width - cw + gap) / 2).clamp(margin + lw, right_start - cw);
+                for (group, mut pos) in [
+                    (&left[..], margin),
+                    (&center[..], middle),
+                    (&end[..], right_start),
+                ] {
+                    for button in group {
+                        if let Some((_, r)) = regions.iter_mut().find(|(b, _)| b == button) {
+                            r.x = pos;
+                            pos += r.w + gap;
+                        }
+                    }
+                }
+            }
         }
         Some(Self {
             width,
@@ -566,6 +607,42 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn cinema_transport_order_and_center_are_stable() {
+        for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160), (2560, 1080)] {
+            for disc in [true, false] {
+                let l = Layout::with_disc(w, h, disc).unwrap();
+                let pos = |id| l.regions.iter().find(|(b, _)| *b == id).unwrap().1;
+                use Button::*;
+                let row = [
+                    Mute,
+                    Volume,
+                    Chapters,
+                    PreviousChapter,
+                    Back,
+                    Play,
+                    Forward,
+                    NextChapter,
+                    Info,
+                    Swap,
+                    Parallax,
+                    Stereo,
+                    Audio,
+                    Subtitles,
+                    Options,
+                    Fullscreen,
+                ];
+                for pair in row.windows(2) {
+                    assert!(
+                        pos(pair[0]).x + pos(pair[0]).w <= pos(pair[1]).x,
+                        "{pair:?} {w}"
+                    );
+                }
+                let play = pos(Play);
+                assert!((play.x + play.w / 2 - w / 2).abs() <= 1, "{w}");
             }
         }
     }

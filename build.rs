@@ -54,7 +54,8 @@ fn main() {
     );
     println!("cargo:rustc-link-lib=static=cinema_dialog");
     for library in [
-        "gdiplus", "shlwapi", "ole32", "msimg32", "dwmapi", "gdi32", "user32", "comctl32",
+        "shell32", "gdiplus", "shlwapi", "ole32", "msimg32", "dwmapi", "gdi32", "user32",
+        "comctl32",
     ] {
         println!("cargo:rustc-link-lib={library}");
     }

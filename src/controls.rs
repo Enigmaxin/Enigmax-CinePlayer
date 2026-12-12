@@ -178,7 +178,12 @@ impl Canvas {
             )
         };
         pixels.fill(0);
-        self.rounded(layout.shelf, (layout.panel / 10).max(6), [30, 28, 26, 255]);
+        let shelf = Rect {
+            y: 1,
+            h: layout.panel - 2,
+            ..layout.shelf
+        };
+        self.rounded(shelf, (layout.panel / 8).max(6), [28, 16, 7, 190]);
     }
     pub(crate) fn rounded(&mut self, r: Rect, radius: i32, color: [u8; 4]) {
         let radius = radius.min(r.h / 2).min(r.w / 2).max(0);
@@ -204,6 +209,14 @@ impl Canvas {
                 },
                 color,
             );
+        }
+    }
+    pub(crate) fn outline(&mut self, r: Rect, color: [u8; 4]) {
+        for x in [r.x, r.x + r.w - 2] {
+            self.color_rect(Rect { x, w: 2, ..r }, color);
+        }
+        for y in [r.y, r.y + r.h - 2] {
+            self.color_rect(Rect { y, h: 2, ..r }, color);
         }
     }
     pub(crate) fn rect(&mut self, r: Rect, value: u8) {
@@ -396,6 +409,12 @@ pub struct Controls {
     rendered: bool,
     title: String,
     startup_key: String,
+    timeline: Option<(u64, i32, u64)>,
+    chapters: Vec<f64>,
+    marks: Vec<f64>,
+    packed: bool,
+    remaining: bool,
+    drag_origin: Option<(f64, f64)>,
     disc: bool,
     large: bool,
 }
@@ -470,7 +489,7 @@ impl Controls {
             ],
         )
     }
-    pub fn idle_draw(&mut self, m: &Mpv) -> Result<(), String> {
+    pub fn idle_draw(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
         if m.get("idle-active").as_deref() != Some("yes") {
             return Ok(());
         }
@@ -497,7 +516,37 @@ impl Controls {
         for (id, mut r) in rows {
             r.x -= first.x;
             r.y -= first.y;
-            c.rounded(r, 8, [34, 38, 43, 245]);
+            c.rounded(
+                r,
+                8,
+                if id == 1 {
+                    [196, 103, 23, 255]
+                } else {
+                    [44, 27, 13, 226]
+                },
+            );
+            if id == 8502
+                && h >= 320
+                && let Some(path) = s.last_path()
+                && let Some(name) = s.ux.latest_title(&path)
+            {
+                let label = if let Some((at, total)) = s.ux.progress(&s.dir, &path) {
+                    c.color_rect(
+                        Rect {
+                            x: r.x + 8,
+                            y: r.y + r.h - 5,
+                            w: ((r.w - 16) as f64 * (at / total).clamp(0., 1.)) as i32,
+                            h: 3,
+                        },
+                        [255, 183, 65, 255],
+                    );
+                    format!("▶  {name}   ·   {} / {}", time(at), time(total))
+                } else {
+                    format!("{} · {}", crate::i18n::tr("Continuar último vídeo"), name)
+                };
+                c.centered(r, &label);
+                continue;
+            }
             c.centered(
                 r,
                 &crate::i18n::tr(match id {
@@ -587,7 +636,7 @@ impl Controls {
                 h: l.panel.h,
             },
             12,
-            [23, 26, 29, 235],
+            [35, 20, 10, 224],
         );
         let local = |r: Rect| Rect {
             x: r.x - l.panel.x,
@@ -602,9 +651,9 @@ impl Controls {
                 r,
                 8,
                 if i == 0 {
-                    [51, 68, 57, 255]
+                    [153, 85, 24, 255]
                 } else {
-                    [43, 43, 43, 255]
+                    [62, 42, 26, 255]
                 },
             );
             c.centered(
@@ -686,6 +735,20 @@ impl Controls {
             return Ok(());
         }
         let layout = s.effective(m);
+        let timeline = (s.generation, s.title, s.ux.mark_revision);
+        if !s.source.is_empty() && self.timeline != Some(timeline) {
+            self.timeline = Some(timeline);
+            self.chapters = crate::chapter_entries(m)
+                .into_iter()
+                .map(|(_, t, _)| t)
+                .collect();
+            self.marks = s.ux.markers(&s.source, s.title);
+            self.last.clear();
+        }
+        if self.packed != layout.packed() {
+            self.packed = layout.packed();
+            self.last.clear();
+        }
         self.mode = if !layout.packed() {
             Projection::Mono
         } else {
@@ -745,10 +808,23 @@ impl Controls {
         self.fraction = None;
         Ok(())
     }
+    fn adapt(&self, l: &mut Layout) {
+        if self.timeline.is_none() {
+            return;
+        }
+        l.regions.retain(|(b, _)| match b {
+            Button::Chapters | Button::NextChapter | Button::PreviousChapter => {
+                !self.chapters.is_empty()
+            }
+            Button::Stereo | Button::Swap | Button::Parallax => self.packed,
+            _ => true,
+        });
+    }
     pub fn draw(&mut self, m: &Mpv, body: &str) -> Result<(), String> {
         let f = Frame::parse(body).ok_or("Estado de controles no válido")?;
-        let l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+        let mut l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
             .ok_or("Tamaño de controles no válido")?;
+        self.adapt(&mut l);
         crate::subtitle_clearance::controls(m, Some((&l, self.mode)))?;
         let hover = l.hit(self.mode, f.x, f.y);
         let progress = self
@@ -776,8 +852,14 @@ impl Controls {
             .iter()
             .find(|(b, _)| *b == Button::Seek)
             .map_or(1, |(_, r)| r.w);
+        let preview = if hover == Some(Button::Seek) && self.drag.is_none() && f.duration > 0.0 {
+            l.fraction(Button::Seek, self.mode, f.x, f.y)
+                .map(|p| (p * f.duration) as u64)
+        } else {
+            None
+        };
         let key = format!(
-            "{}x{}/{:?}/{:?}/{:?}/{}/{}/{}/{}/{}/{}/{}",
+            "{}x{}/{:?}/{:?}/{:?}/{}/{}/{}/{}/{}/{}/{} /{preview:?}",
             f.w,
             f.h,
             self.mode,
@@ -803,18 +885,32 @@ impl Controls {
         }
         let c = self.canvas.as_mut().ok_or("No hay lienzo de controles")?;
         c.clear(&l);
-        c.literal_text_clipped(
-            l.shelf.x + 10,
-            0,
-            l.shelf.w - 20,
-            l.panel * 24 / 100,
-            &self.title,
-        );
-        let mut texts = Vec::new();
+        let hint = if let Some(sec) = preview {
+            format!(
+                "{}     −{}",
+                time(sec as f64),
+                time((f.duration - sec as f64).max(0.0))
+            )
+        } else if self.drag == Some(Button::Seek) {
+            format!(
+                "{}     −{}",
+                time(shown),
+                time((f.duration - shown).max(0.0))
+            )
+        } else {
+            String::new()
+        };
+        // Hints share the title row so that the transport remains unobstructed.
+        let mut caption = if hint.is_empty() {
+            std::borrow::Cow::Borrowed(self.title.as_str())
+        } else {
+            std::borrow::Cow::Owned(hint)
+        };
+        let mut texts: Vec<(i32, i32, String)> = Vec::new();
         for (button, r) in &l.regions {
-            let bright = if hover == Some(*button) { 255 } else { 195 };
+            let bright = if hover == Some(*button) { 255 } else { 238 };
             if hover == Some(*button) && !matches!(button, Button::Seek | Button::Volume) {
-                c.rounded(*r, (l.size / 6).max(4), [52, 49, 47, 255]);
+                c.rounded(*r, (l.size / 6).max(4), [185, 100, 25, 235]);
             }
             let cy = r.y + r.h / 2;
             match button {
@@ -828,6 +924,24 @@ impl Controls {
                         },
                         65,
                     );
+                    if f.duration > 0.
+                        && let Some(cache) = m
+                            .get("demuxer-cache-duration")
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .filter(|c| c.is_finite() && *c > 0.)
+                    {
+                        let from = (f.time / f.duration).clamp(0., 1.);
+                        let to = ((f.time + cache) / f.duration).clamp(from, 1.);
+                        c.color_rect(
+                            Rect {
+                                x: r.x + (from * r.w as f64) as i32,
+                                y: cy - 2,
+                                w: ((to - from) * r.w as f64) as i32,
+                                h: 4,
+                            },
+                            [164, 127, 83, 255],
+                        );
+                    }
                     let filled = (progress * r.w as f64) as i32;
                     c.color_rect(
                         Rect {
@@ -836,68 +950,104 @@ impl Controls {
                             w: filled,
                             h: 4,
                         },
-                        [188, 217, 147, 255],
+                        [255, 183, 65, 255],
                     );
-                    c.rect(
+                    if f.duration > 0.0 {
+                        for (values, color, h) in [
+                            (&self.chapters, [218, 214, 209, 255], 8),
+                            (&self.marks, [59, 186, 255, 255], 12),
+                        ] {
+                            let mut last = -10;
+                            for t in values.iter().filter(|t| **t > 0.0 && **t < f.duration) {
+                                let x = r.x + (*t / f.duration * r.w as f64) as i32;
+                                if (x - last).abs() >= 3 {
+                                    c.color_rect(
+                                        Rect {
+                                            x,
+                                            y: cy - h / 2,
+                                            w: 2,
+                                            h,
+                                        },
+                                        color,
+                                    );
+                                    last = x;
+                                }
+                            }
+                        }
+                    }
+                    let d = if hover == Some(*button) { 8 } else { 6 };
+                    c.rounded(
                         Rect {
-                            x: r.x + filled - 3,
-                            y: cy - 5,
-                            w: 6,
-                            h: 10,
+                            x: r.x + filled - d,
+                            y: cy - d,
+                            w: d * 2,
+                            h: d * 2,
                         },
-                        bright,
+                        d,
+                        [255; 4],
                     );
                 }
                 Button::Volume => {
-                    c.rect(
+                    let filled = (r.w as f64 * volume.clamp(0., 1.)) as i32;
+                    let line = Rect {
+                        x: r.x,
+                        y: cy - 2,
+                        w: r.w,
+                        h: 4,
+                    };
+                    c.rect(line, 86);
+                    c.rect(Rect { w: filled, ..line }, 230);
+                    c.rounded(
                         Rect {
-                            x: r.x,
-                            y: cy - 2,
-                            w: r.w,
-                            h: 4,
+                            x: r.x + filled - 5,
+                            y: cy - 5,
+                            w: 10,
+                            h: 10,
                         },
-                        65,
-                    );
-                    c.rect(
-                        Rect {
-                            x: r.x,
-                            y: cy - 2,
-                            w: (r.w as f64
-                                * self
-                                    .fraction
-                                    .filter(|_| self.drag == Some(Button::Volume))
-                                    .unwrap_or(f.volume / 100.0))
-                                as i32,
-                            h: 4,
-                        },
-                        bright,
+                        5,
+                        [255; 4],
                     );
                 }
                 Button::Play => {
-                    let x = r.x + r.w / 3;
-                    let d = (r.h / 4).max(5);
+                    let cx = r.x + r.w / 2;
+                    let radius = r.h.min(r.w) / 2;
+                    c.rounded(
+                        Rect {
+                            x: cx - radius,
+                            y: cy - radius,
+                            w: 2 * radius,
+                            h: 2 * radius,
+                        },
+                        radius,
+                        if hover == Some(*button) {
+                            [255, 209, 120, 255]
+                        } else {
+                            [250; 4]
+                        },
+                    );
+                    let d = (radius / 2).max(3);
                     if f.paused {
                         for dy in -d..=d {
                             c.rect(
                                 Rect {
-                                    x,
+                                    x: cx - d / 2,
                                     y: cy + dy,
-                                    w: (d - (dy.abs() / 2)).max(1),
+                                    w: (d - dy.abs()) * 3 / 2 + 1,
                                     h: 1,
                                 },
-                                bright,
+                                22,
                             );
                         }
                     } else {
-                        for dx in [0, d] {
+                        for dx in [-d / 2 - 1, 1] {
                             c.rect(
                                 Rect {
-                                    x: x + dx,
+                                    x: cx + dx,
                                     y: cy - d,
-                                    w: (d / 2).max(3),
-                                    h: d * 2,
+                                    w: (d / 2).max(2),
+                                    h: 2 * d,
                                 },
-                                bright,
+                                22,
                             );
                         }
                     }
@@ -944,23 +1094,109 @@ impl Controls {
                         );
                     }
                 }
-                Button::Back => texts.push((r.x, cy - l.panel / 10, "−10".into())),
-                Button::Forward => texts.push((r.x, cy - l.panel / 10, "+10".into())),
+                Button::Back | Button::Forward => c.centered(
+                    *r,
+                    if *button == Button::Back {
+                        "↶10"
+                    } else {
+                        "10↷"
+                    },
+                ),
                 Button::DiscMenu => texts.push((r.x + r.w / 8, cy - l.panel / 10, "BD".into())),
                 Button::Stereo => texts.push((r.x + r.w / 5, cy - l.panel / 10, "3D".into())),
-                Button::Parallax => texts.push((r.x + r.w / 8, cy - l.panel / 10, "↔".into())),
+                Button::Parallax => {
+                    for dx in [r.w / 4, 3 * r.w / 4] {
+                        c.rect(
+                            Rect {
+                                x: r.x + dx,
+                                y: cy - r.h / 4,
+                                w: 2,
+                                h: r.h / 2,
+                            },
+                            bright,
+                        );
+                    }
+                    c.rect(
+                        Rect {
+                            x: r.x + r.w / 4,
+                            y: cy - 1,
+                            w: r.w / 2,
+                            h: 2,
+                        },
+                        bright,
+                    );
+                    c.rounded(
+                        Rect {
+                            x: r.x + r.w / 2 - 3,
+                            y: cy - 4,
+                            w: 6,
+                            h: 8,
+                        },
+                        3,
+                        [255, 201, 96, 255],
+                    );
+                }
                 Button::Info => texts.push((r.x + r.w / 4, cy - l.panel / 10, "ⓘ".into())),
                 Button::Swap => texts.push((r.x + r.w / 5, cy - l.panel / 10, "⇄".into())),
-                Button::Audio => texts.push((
-                    r.x + r.w / 8,
-                    cy - l.panel / 10,
-                    if r.w >= l.size * 2 { "Audio" } else { "A" }.into(),
-                )),
-                Button::Subtitles => texts.push((
-                    r.x + r.w / 8,
-                    cy - l.panel / 10,
-                    if r.w >= l.size * 2 { "Subs" } else { "S" }.into(),
-                )),
+                Button::Audio | Button::Subtitles => {
+                    let audio = *button == Button::Audio;
+                    let icon = r.w >= l.size * 3 || r.w < l.size * 2;
+                    if icon {
+                        let cx = r.x + l.size / 2;
+                        let d = (r.h / 4).max(4);
+                        if audio {
+                            for j in -2_i32..=2 {
+                                let h = match j.abs() {
+                                    0 => d + 2,
+                                    1 => d * 2 / 3,
+                                    _ => d / 3,
+                                };
+                                c.rounded(
+                                    Rect {
+                                        x: cx + j * (d / 2).max(3) - 1,
+                                        y: cy - h,
+                                        w: 2,
+                                        h: 2 * h,
+                                    },
+                                    1,
+                                    [bright; 4],
+                                );
+                            }
+                        } else {
+                            c.outline(
+                                Rect {
+                                    x: cx - d - 2,
+                                    y: cy - d,
+                                    w: 2 * d + 4,
+                                    h: 2 * d,
+                                },
+                                [245; 4],
+                            );
+                            for dy in [-2, 2] {
+                                c.rect(
+                                    Rect {
+                                        x: cx - d + 2,
+                                        y: cy + dy,
+                                        w: 2 * d - 4,
+                                        h: 1,
+                                    },
+                                    bright,
+                                );
+                            }
+                        }
+                    }
+                    if r.w >= l.size * 2 {
+                        let dx = if icon { l.size } else { 0 };
+                        c.centered(
+                            Rect {
+                                x: r.x + dx,
+                                w: r.w - dx,
+                                ..*r
+                            },
+                            &crate::i18n::tr(if audio { "Audio" } else { "Subs" }),
+                        );
+                    }
+                }
                 Button::Options => texts.push((r.x + r.w / 5, cy - l.panel / 10, "⋯".into())),
                 Button::Mute => {
                     let x = r.x + r.w / 3;
@@ -1027,7 +1263,15 @@ impl Controls {
                 .1;
             let y = seek.y + seek.h / 2 - l.panel / 10;
             texts.push((l.shelf.x + (l.panel / 7), y, time(shown)));
-            texts.push((seek.x + seek.w + l.size / 3, y, time(f.duration)));
+            texts.push((
+                seek.x + seek.w + l.size / 3,
+                y,
+                if self.remaining {
+                    format!("−{}", time((f.duration - shown).max(0.0)))
+                } else {
+                    time(f.duration)
+                },
+            ));
         }
         if let Some(
             button @ (Button::Audio
@@ -1040,24 +1284,19 @@ impl Controls {
             | Button::Swap
             | Button::Parallax),
         ) = hover
+            && f.volume_feedback == 0
         {
-            // A descriptive hint also explains compact A/S buttons in small windows.
-            texts.push((
-                l.width / 2 - l.size * 3,
-                l.panel * 42 / 100,
-                match button {
-                    Button::Info => "Información de audio y vídeo",
-                    Button::DiscMenu => "Menú del disco",
-                    Button::Parallax => "Paralaje / Convergencia",
-                    Button::Swap => "Intercambiar ojos izquierdo / derecho",
-                    Button::Audio => "Pista de audio",
-                    Button::Subtitles => "Subtítulos",
-                    Button::PreviousChapter => "Capítulo anterior",
-                    Button::NextChapter => "Capítulo siguiente",
-                    _ => "Ir a un capítulo",
-                }
-                .into(),
-            ));
+            caption = crate::i18n::tr(match button {
+                Button::Info => "Información de audio y vídeo",
+                Button::DiscMenu => "Menú del disco",
+                Button::Parallax => "Paralaje / Convergencia",
+                Button::Swap => "Intercambiar ojos izquierdo / derecho",
+                Button::Audio => "Pista de audio",
+                Button::Subtitles => "Subtítulos",
+                Button::PreviousChapter => "Capítulo anterior",
+                Button::NextChapter => "Capítulo siguiente",
+                _ => "Ir a un capítulo",
+            });
         }
         if f.volume_feedback != 0 {
             let label = match f.volume_feedback {
@@ -1066,16 +1305,15 @@ impl Controls {
                 1 => format!("{} ↑ {:.0} %", crate::i18n::tr("Volumen"), f.volume),
                 _ => format!("{} ↓ {:.0} %", crate::i18n::tr("Volumen"), f.volume),
             };
-            let font = (l.panel * 22 / 100)
-                .clamp(14, 36)
-                .min((l.width / 18).max(12));
-            let text_width = label.chars().count() as i32 * font / 2;
-            texts.push((
-                ((l.width - text_width) / 2).max(4),
-                l.panel * 42 / 100,
-                label,
-            ));
+            caption = std::borrow::Cow::Owned(crate::i18n::tr(&label).into_owned());
         }
+        c.literal_text_clipped(
+            l.shelf.x + l.panel / 7,
+            2,
+            l.shelf.w - l.panel * 2 / 7,
+            l.panel * 24 / 100,
+            &caption,
+        );
         for (x, y, text) in texts {
             c.text(x, y, &text);
         }
@@ -1104,10 +1342,26 @@ impl Controls {
         self.rendered = true;
         Ok(())
     }
+    fn drag_value(&self, l: &Layout, b: Button, f: &Frame, precise: bool) -> Option<f64> {
+        let raw = l.drag_fraction(b, self.mode, self.drag_second_eye, f.x)?;
+        if b == Button::Seek
+            && precise
+            && let Some((origin, y)) = self.drag_origin
+        {
+            let distance = (y - f.y).max(0.0) / l.panel as f64;
+            if distance > 0.5 {
+                return Some(
+                    (origin + (raw - origin) / (1.0 + (distance - 0.5) * 4.0)).clamp(0.0, 1.0),
+                );
+            }
+        }
+        Some(raw)
+    }
     pub fn input(&mut self, m: &Mpv, kind: &str, body: &str) -> Result<Input, String> {
         let f = Frame::parse(body).ok_or("Entrada de controles no válida")?;
-        let l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+        let mut l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
             .ok_or("Tamaño de controles no válido")?;
+        self.adapt(&mut l);
         match kind {
             "cancel" => {
                 self.drag = None;
@@ -1115,6 +1369,19 @@ impl Controls {
             }
             "down" => {
                 let hit = l.hit(self.mode, f.x, f.y);
+                if hit.is_none()
+                    && l.width >= 600
+                    && let Some((x, y)) = l.point(self.mode, f.x, f.y)
+                    && l.regions.iter().any(|(b, r)| {
+                        *b == Button::Seek
+                            && x >= f64::from(r.x + r.w)
+                            && y >= f64::from(r.y - 4)
+                            && y < f64::from(r.y + r.h + 4)
+                    })
+                {
+                    self.remaining = !self.remaining;
+                    self.last.clear();
+                }
                 self.drag = hit;
                 self.drag_second_eye = match self.mode {
                     Projection::Ou => f.y >= (l.height / 2) as f64,
@@ -1123,11 +1390,12 @@ impl Controls {
                 };
                 if let Some(b @ (Button::Seek | Button::Volume)) = hit {
                     self.fraction = l.fraction(b, self.mode, f.x, f.y);
+                    self.drag_origin = self.fraction.map(|p| (p, f.y));
                 }
             }
             "move" => {
                 if let Some(b @ (Button::Seek | Button::Volume)) = self.drag {
-                    self.fraction = l.drag_fraction(b, self.mode, self.drag_second_eye, f.x);
+                    self.fraction = self.drag_value(&l, b, &f, true);
                 }
             }
             "up" => {
@@ -1136,7 +1404,14 @@ impl Controls {
                 // Release can arrive before the last throttled mouse_move.
                 let fraction = pressed
                     .filter(|b| matches!(b, Button::Seek | Button::Volume))
-                    .and_then(|b| l.drag_fraction(b, self.mode, self.drag_second_eye, f.x))
+                    .and_then(|b| {
+                        self.drag_value(
+                            &l,
+                            b,
+                            &f,
+                            self.fraction != self.drag_origin.map(|(p, _)| p),
+                        )
+                    })
                     .or(self.fraction.take());
                 match pressed {
                     Some(Button::Seek) if f.duration > 0.0 => {

@@ -327,7 +327,10 @@ fn show_sized(
         })
     });
     let mut canvas: Option<Canvas> = None;
+    let theatre = m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes");
     let mut canvas_size = (0, 0);
+    let diagnostics = pages[0].items.get(2).is_some_and(|e| e.id == 8585);
+    let mut last_update = std::time::Instant::now();
     let mut dirty = true;
     #[cfg(test)]
     let mut revision = 0u64;
@@ -351,6 +354,13 @@ fn show_sized(
         let depth = pages.len();
         let panel_back = wide && live.is_some();
         let page = pages.last_mut().ok_or("Menú vacío")?;
+        if diagnostics && !mouse_down && last_update.elapsed().as_secs() >= 1 {
+            page.items.truncate(3);
+            page.items.extend(crate::ux::metrics(m));
+            page.offset = page.offset.min(page.items.len().saturating_sub(1));
+            last_update = std::time::Instant::now();
+            dirty = true;
+        }
         let mut g = geometry(w, h, page.items.len(), wide)?;
         // Adjustment panels keep the existing menu column and opener anchor;
         // only their row spacing is compact. Information windows are unchanged.
@@ -365,6 +375,11 @@ fn show_sized(
             && let Some((_, anchor)) = layout.regions.iter().find(|(b, _)| *b == button)
         {
             g.rect.x = anchor.x.clamp(8, (w - g.rect.w - 8).max(8));
+        }
+        if theatre && w >= 800 {
+            let margin = (w / 12).min((w - g.rect.w) / 2);
+            g.rect.x = g.rect.x.clamp(margin, w - g.rect.w - margin);
+            g.font = (g.font + 3).min(g.row - 5);
         }
         let back_width = (g.rect.w / 4).clamp(58, 144);
         page.offset = page.offset.min(page.items.len().saturating_sub(g.visible));
@@ -382,7 +397,7 @@ fn show_sized(
                     h: g.rect.h,
                 },
                 8,
-                [34, 31, 27, 255],
+                [39, 23, 10, 255],
             );
             let can_back = depth > 1 || panel_back;
             if can_back {
@@ -394,7 +409,7 @@ fn show_sized(
                         h: g.header - 10,
                     },
                     6,
-                    [78, 70, 58, 255],
+                    [115, 64, 21, 255],
                 );
                 c.text_clipped(
                     19,
@@ -476,7 +491,7 @@ fn show_sized(
                             h: 22,
                         },
                         5,
-                        [170, 228, 212, 255],
+                        [255, 186, 79, 255],
                     );
                     continue;
                 }
@@ -489,7 +504,7 @@ fn show_sized(
                             h: g.row - 2,
                         },
                         5,
-                        [65, 64, 31, 255],
+                        [98, 56, 19, 255],
                     );
                     c.rect(
                         Rect {
@@ -510,7 +525,7 @@ fn show_sized(
                             h: g.row - 2,
                         },
                         5,
-                        [67, 78, 43, 255],
+                        [121, 71, 22, 255],
                     );
                 }
                 if page.selected == Some(index) && item.enabled {
@@ -522,7 +537,7 @@ fn show_sized(
                             h: g.row - 2,
                         },
                         5,
-                        [56, 52, 47, 255],
+                        [151, 81, 23, 255],
                     );
                 }
                 let mut lines = item.label.split('\n');
@@ -533,7 +548,71 @@ fn show_sized(
                     .next()
                     .unwrap_or_default();
                 let second = lines.next();
-                let text_x = if item.swatch.is_some() { 62 } else { 28 };
+                let icon = matches!(item.id, 1020 | 1221 | 1230 | 1210 | 1222)
+                    && g.rect.w >= 340
+                    && g.row >= 24
+                    && item.swatch.is_none();
+                if icon {
+                    let cy = y + g.row / 2;
+                    let mono = [245; 4];
+                    match item.id {
+                        1210 => {
+                            c.outline(
+                                Rect {
+                                    x: 31,
+                                    y: cy - 8,
+                                    w: 22,
+                                    h: 14,
+                                },
+                                mono,
+                            );
+                            c.rect(
+                                Rect {
+                                    x: 37,
+                                    y: cy + 8,
+                                    w: 10,
+                                    h: 2,
+                                },
+                                235,
+                            );
+                        }
+                        1222 => {
+                            for dy in [-9, 1] {
+                                c.outline(
+                                    Rect {
+                                        x: 31,
+                                        y: cy + dy,
+                                        w: 22,
+                                        h: 8,
+                                    },
+                                    mono,
+                                );
+                            }
+                        }
+                        1221 => c.text_clipped(31, cy - g.font / 2, 26, g.row, "↕"),
+                        id => {
+                            for (x, color) in [(31, [66, 65, 245, 255]), (44, [247, 196, 45, 255])]
+                            {
+                                let r = Rect {
+                                    x,
+                                    y: cy - 6,
+                                    w: 10,
+                                    h: 12,
+                                };
+                                if id == 1230 {
+                                    c.rounded(r, 3, color);
+                                } else {
+                                    c.outline(r, mono);
+                                }
+                            }
+                        }
+                    }
+                }
+                let text_x = if item.swatch.is_some() || icon {
+                    62
+                } else {
+                    28
+                };
                 let text_end = if item.controls.is_some() {
                     inline_button(g.rect.w, g.row, 0).x - 8
                 } else {
@@ -556,9 +635,9 @@ fn show_sized(
                 );
                 if let Some(second) = second {
                     c.text_clipped(
-                        28,
+                        text_x,
                         y + g.row / 2,
-                        g.rect.w - 60,
+                        g.rect.w - text_x - 32,
                         g.row / 2,
                         &second.chars().take(96).collect::<String>(),
                     );
@@ -659,6 +738,34 @@ fn show_sized(
                 &m.user_data("user-data/enigmax-cursor").unwrap_or_default(),
             )?;
         }
+        if live.is_some()
+            && pages
+                .last()
+                .is_some_and(|p| p.items.iter().any(|e| e.id == 8700))
+            && let Some(n) = kind
+                .strip_prefix("digit")
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|n| *n < 10)
+        {
+            finish_activation(&mut pages, 8750 + n, &mut live)?;
+            if let Some(p) = pages.last_mut() {
+                p.selected = p.items.iter().position(|e| e.id == 8700 && e.enabled);
+            }
+            dirty = true;
+            continue;
+        }
+        if kind == "double"
+            && live.is_some()
+            && pages
+                .last()
+                .is_some_and(|p| p.items.iter().any(|e| e.id == 1552))
+        {
+            finish_activation(&mut pages, 16020, &mut live)?;
+            dirty = true;
+            slider_drag = None;
+            mouse_down = false;
+            continue;
+        }
         if kind == "close" {
             return Ok(0);
         }
@@ -712,10 +819,11 @@ fn show_sized(
         }
         let page = pages.last_mut().ok_or("Menú vacío")?;
         if matches!(kind, "enter" | "right") {
-            if page
-                .selected
-                .and_then(|i| page.items.get(i))
-                .is_some_and(|e| e.controls.is_some() || e.slider.is_some())
+            if live.is_some()
+                && page
+                    .selected
+                    .and_then(|i| page.items.get(i))
+                    .is_some_and(|e| e.controls.is_some() || e.slider.is_some())
             {
                 continue;
             }
@@ -725,6 +833,23 @@ fn show_sized(
             {
                 return Ok(id);
             }
+            dirty = true;
+            continue;
+        }
+        if matches!(kind, "wheelup" | "wheeldown")
+            && live.is_some()
+            && let Some(slider) = page
+                .items
+                .iter()
+                .filter_map(|e| e.slider)
+                .find(|s| s.first == 16000)
+        {
+            let i = if kind == "wheelup" {
+                (slider.index + 1).min(slider.steps)
+            } else {
+                slider.index.saturating_sub(1)
+            };
+            finish_activation(&mut pages, slider.first + i, &mut live)?;
             dirty = true;
             continue;
         }
@@ -838,16 +963,24 @@ fn show_sized(
                     .and_then(|e| e.controls);
                 let chosen = if let Some(buttons) = inline {
                     pages.last_mut().unwrap().selected = Some(index);
-                    point.and_then(|(x, y)| {
-                        buttons.iter().enumerate().find_map(|(slot, id)| {
-                            let mut r = inline_button(g.rect.w, g.row, slot);
-                            r.x += g.rect.x;
-                            r.y += g.rect.y
-                                + g.header
-                                + (index - pages.last().unwrap().offset) as i32 * g.row;
-                            r.contains(x, y).then_some(*id).flatten()
+                    point
+                        .and_then(|(x, y)| {
+                            buttons.iter().enumerate().find_map(|(slot, id)| {
+                                let mut r = inline_button(g.rect.w, g.row, slot);
+                                r.x += g.rect.x;
+                                r.y += g.rect.y
+                                    + g.header
+                                    + (index - pages.last().unwrap().offset) as i32 * g.row;
+                                r.contains(x, y).then_some(*id).flatten()
+                            })
                         })
-                    })
+                        .or_else(|| {
+                            if live.is_none() {
+                                activate(&mut pages, index)
+                            } else {
+                                None
+                            }
+                        })
                 } else {
                     activate(&mut pages, index)
                 };

@@ -858,6 +858,19 @@ impl Drop for Menu {
 mod menu_tests {
     use super::*;
     #[test]
+    fn explorer_paths_preserve_unicode_spaces_and_order() {
+        let folder = PathBuf::from(r"E:\Cine 3D");
+        let files = wide("E:\\Cine 3D\0Uno.iso\0Dos ñ.mkv\0");
+        assert_eq!(
+            selected_files(&files, true),
+            [folder.join("Uno.iso"), folder.join("Dos ñ.mkv")]
+        );
+        let one = wide(r"E:\Cine 3D\Dos ñ.mkv");
+        for multi in [true, false] {
+            assert_eq!(selected_files(&one, multi), [folder.join("Dos ñ.mkv")]);
+        }
+    }
+    #[test]
     fn stereo_snapshot_keeps_submenus_with_eight_children() {
         let menu = Menu::new().unwrap();
         let child = Menu::new().unwrap();
@@ -946,12 +959,42 @@ unsafe extern "system" {
     fn CommDlgExtendedError() -> u32;
 }
 pub fn open_file(owner: usize, subtitles: bool) -> Result<Option<PathBuf>, String> {
+    Ok(choose_files(owner, subtitles, false)?.into_iter().next())
+}
+pub fn queue_files(owner: usize) -> Result<Vec<PathBuf>, String> {
+    choose_files(owner, false, true)
+}
+fn selected_files(buffer: &[u16], multi: bool) -> Vec<PathBuf> {
+    let mut parts = buffer
+        .split(|v| *v == 0)
+        .take_while(|v| !v.is_empty())
+        .map(|v| PathBuf::from(std::ffi::OsString::from_wide(v)));
+    let Some(base) = parts.next() else {
+        return Vec::new();
+    };
+    if multi {
+        let paths: Vec<_> = parts.map(|p| base.join(p)).collect();
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    vec![base]
+}
+fn choose_files(owner: usize, subtitles: bool, multi: bool) -> Result<Vec<PathBuf>, String> {
     let mut buffer = vec![0u16; 32768];
-    let filter = wide(&crate::i18n::tr(if subtitles {
-        "Subtítulos (SRT, ASS, SSA, SUP)\0*.srt;*.ass;*.ssa;*.sup\0Todos los archivos\0*.*\0"
+    let filter = if subtitles {
+        wide(&crate::i18n::tr(
+            "Subtítulos (SRT, ASS, SSA, SUP)\0*.srt;*.ass;*.ssa;*.sup\0Todos los archivos\0*.*\0",
+        ))
     } else {
-        "Vídeos MKV / MP4 / Blu-ray ISO\0*.mkv;*.mp4;*.iso;*.m2ts;*.bdmv\0Vídeos\0*.mkv;*.mp4;*.iso;*.m2ts;*.avi;*.mov;*.webm;*.bdmv\0Todos los archivos\0*.*\0"
-    }));
+        let video = "*.mkv;*.mp4;*.iso;*.m2ts;*.bdmv;*.avi;*.mov;*.webm;*.ts;*.mts;*.mpg;*.mpeg;*.vob;*.m4v;*.wmv;*.asf;*.mxf;*.flv;*.3gp;*.ogv;*.m2v;*.mka;*.rm;*.rmvb";
+        let audio = "*.aac;*.ac3;*.eac3;*.dts;*.flac;*.wav;*.mp3;*.m4a;*.ogg;*.opus;*.wma;*.aiff;*.alac;*.mka;*.mp2";
+        wide(&format!(
+            "{} / Audio / Blu-ray\0{video};{audio}\0{}\0{video}\0Audio\0{audio}\0Blu-ray / UHD\0*.iso;*.bdmv\0*.*\0*.*\0",
+            crate::i18n::tr("Vídeo"),
+            crate::i18n::tr("Vídeo")
+        ))
+    };
     let title = wide(&crate::i18n::tr(if subtitles {
         "Añadir subtítulos"
     } else {
@@ -967,15 +1010,15 @@ pub fn open_file(owner: usize, subtitles: bool) -> Result<Option<PathBuf>, Strin
     data.max_file = buffer.len() as u32;
     data.title = title.as_ptr();
     data.flags = 0x1000 | 0x800 | 0x8 | 0x80000;
+    if multi {
+        data.flags |= 0x200;
+    } // OFN_ALLOWMULTISELECT with OFN_EXPLORER
     if unsafe { GetOpenFileNameW(&mut data) } != 0 {
-        let n = buffer.iter().position(|x| *x == 0).unwrap_or(buffer.len());
-        Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
-            &buffer[..n],
-        ))))
+        Ok(selected_files(&buffer, multi))
     } else {
         let error = unsafe { CommDlgExtendedError() };
         if error == 0 {
-            Ok(None)
+            Ok(Vec::new())
         } else {
             Err(format!("Error del selector de archivos: {error}"))
         }
@@ -1116,4 +1159,91 @@ impl Menu {
         }
         labels
     }
+}
+
+unsafe extern "C" {
+    fn cine_name(owner: Handle, title: *const u16, cancel: *const u16, name: *mut u16) -> i32;
+    fn cine_folder(owner: Handle, title: *const u16, path: *mut u16) -> i32;
+    fn cine_copy(owner: Handle, text: *const u16) -> i32;
+    fn cine_clock(epoch: u64, parts: *mut u16) -> i32;
+}
+pub fn local_time(ms: u64) -> Option<[u16; 5]> {
+    let mut v = [0; 5];
+    (ms < 253402300800000 && unsafe { cine_clock(ms, v.as_mut_ptr()) } != 0).then_some(v)
+}
+pub fn copy_info(owner: usize, text: &str) -> Result<(), String> {
+    if unsafe { cine_copy(owner as Handle, wide(text).as_ptr()) } == 0 {
+        Err("Clipboard".into())
+    } else {
+        Ok(())
+    }
+}
+pub fn mark_name(owner: usize, current: &str) -> Option<String> {
+    let mut buf = wide(current);
+    buf.resize(65, 0);
+    buf[64] = 0;
+    let title = wide(&crate::i18n::tr("Nombre del marcador"));
+    let cancel = wide(&crate::i18n::tr("Cancelar"));
+    (unsafe {
+        cine_name(
+            owner as Handle,
+            title.as_ptr(),
+            cancel.as_ptr(),
+            buf.as_mut_ptr(),
+        )
+    } != 0)
+        .then(|| {
+            String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(64)])
+                .trim()
+                .to_owned()
+        })
+}
+pub fn folder(owner: usize) -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    (unsafe {
+        cine_folder(
+            owner as Handle,
+            wide("Blu-ray / UHD").as_ptr(),
+            buf.as_mut_ptr(),
+        )
+    } != 0)
+        .then(|| selected_files(&buf, false).pop())
+        .flatten()
+}
+#[link(name = "comdlg32")]
+unsafe extern "system" {
+    fn GetSaveFileNameW(data: *mut OpenFileName) -> i32;
+}
+pub fn output_file(owner: usize, save: bool, png: bool) -> Result<Option<PathBuf>, String> {
+    let mut buf = vec![0u16; 32768];
+    let filter = wide(if png {
+        "PNG\0*.png\0"
+    } else {
+        "M3U / M3U8\0*.m3u;*.m3u8\0"
+    });
+    let ext = wide(if png { "png" } else { "m3u8" });
+    let mut d: OpenFileName = unsafe { std::mem::zeroed() };
+    d.size = std::mem::size_of::<OpenFileName>() as u32;
+    d.owner = owner as Handle;
+    d.filter = filter.as_ptr();
+    d.file = buf.as_mut_ptr();
+    d.max_file = buf.len() as u32;
+    d.default_ext = ext.as_ptr();
+    d.flags = 0x80000 | 0x800 | 8 | if save { 2 } else { 0x1000 };
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut d)
+        } else {
+            GetOpenFileNameW(&mut d)
+        }
+    };
+    if ok == 0 {
+        let err = unsafe { CommDlgExtendedError() };
+        return if err == 0 {
+            Ok(None)
+        } else {
+            Err(format!("M3U: {err}"))
+        };
+    }
+    Ok(selected_files(&buf, false).pop())
 }

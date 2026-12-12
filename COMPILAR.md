@@ -1,4 +1,4 @@
-# Compilar Enigmax CinePlayer 1.1.1
+# Compilar Enigmax CinePlayer 1.2.0
 
 El repositorio contiene el programa y puente MVC/UDF. Los dos ZIP adicionales de FUENTES.md contienen las instantáneas y dependencias del motor, sus recetas y las fuentes Cargo. No contienen películas ni ajustes personales.
 

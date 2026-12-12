@@ -79,12 +79,12 @@ static void icon(CineDialog *d,HDC dc,int x,int y,int mode,int color) {
     HPEN pen=CreatePen(PS_SOLID,t,RGB(226,235,237)); HGDIOBJ op=SelectObject(dc,pen);
     HGDIOBJ ob=SelectObject(dc,GetStockObject(NULL_BRUSH));
     if(mode==0) {
-        rectangle(dc,x,y,w*2/3,h*3/4); HPEN mint=CreatePen(PS_SOLID,t,RGB(88,218,185));
+        rectangle(dc,x,y,w*2/3,h*3/4); HPEN mint=CreatePen(PS_SOLID,t,RGB(86,189,255));
         SelectObject(dc,mint); rectangle(dc,x+w/3,y+h/4,w*2/3,h*3/4); SelectObject(dc,pen); DeleteObject(mint);
     } else if(mode==1) {
         rectangle(dc,x,y,w,h*4/5); line(dc,x+w/3,y+h,x+w*2/3,y+h);
         POINT triangle[3]={{x+w*2/5,y+h/5},{x+w*2/5,y+h*3/5},{x+w*3/5,y+h*2/5}};
-        HBRUSH b=CreateSolidBrush(RGB(88,218,185)); SelectObject(dc,b); Polygon(dc,triangle,3);
+        HBRUSH b=CreateSolidBrush(RGB(86,189,255)); SelectObject(dc,b); Polygon(dc,triangle,3);
         SelectObject(dc,ob); DeleteObject(b); SelectObject(dc,GetStockObject(NULL_BRUSH));
     } else if(mode==2) {
         static const COLORREF lenses[5][2]={{RGB(225,35,52),RGB(20,185,205)},
@@ -135,7 +135,7 @@ static void background(CineDialog *d) {
         if(bmp)DeleteObject(bmp);
     if(small)DeleteDC(small);
     }
-    tint(mem,full,RGB(10,24,37),224);
+    tint(mem,full,RGB(6,15,28),224);
     SelectObject(mem,old); DeleteDC(mem); ReleaseDC(d->window,dc);
 }
 static void layout(CineDialog *d) {
@@ -181,8 +181,8 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
         SelectObject(bg,old);DeleteDC(bg);
         BOOL close=di->CtlID==9001,active=(di->itemState&(ODS_FOCUS|ODS_SELECTED))!=0;
         HBRUSH brush=CreateSolidBrush(close?(active?RGB(172,49,62):RGB(91,39,49)):
-            (active?RGB(44,84,80):RGB(38,54,61)));
-        HPEN pen=CreatePen(PS_SOLID,max(1,px(d,1)),active?RGB(161,235,217):RGB(151,161,173));
+            (active?RGB(27,84,139):RGB(21,40,65)));
+        HPEN pen=CreatePen(PS_SOLID,max(1,px(d,1)),active?RGB(133,211,255):RGB(151,161,173));
         HGDIOBJ ob=SelectObject(di->hDC,brush),op=SelectObject(di->hDC,pen);
         RECT r=di->rcItem;RoundRect(di->hDC,0,0,r.right,r.bottom,px(d,10),px(d,10));
         if(close) {
@@ -205,7 +205,7 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
     POINT p={wr.left,wr.top}; ScreenToClient(d->window,&p);
     HDC bg=CreateCompatibleDC(dc); HGDIOBJ prev=SelectObject(bg,d->background);
     BitBlt(dc,0,0,w,h,bg,p.x,p.y,SRCCOPY); SelectObject(bg,prev); DeleteDC(bg);
-    tint(dc,r,RGB(21,43,60),196);
+    tint(dc,r,RGB(12,28,49),196);
     int pad=px(d,12);
     const CineChoice *c=&d->choices[index];
     if(!d->glasses) {
@@ -347,4 +347,56 @@ cleanup:
     if(d.stream)IStream_Release(d.stream);
     GdiplusShutdown(token);
     return d.result;
+}
+
+#include <shlobj.h>
+typedef struct {const wchar_t *title,*cancel; wchar_t *name;} CineName;
+static INT_PTR CALLBACK cine_name_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
+    if(msg==WM_INITDIALOG){
+        CineName *n=(CineName*)lp;
+        SetWindowLongPtrW(h,DWLP_USER,lp);
+        SetWindowTextW(h,n->title);
+        SetDlgItemTextW(h,IDCANCEL,n->cancel);
+        SendDlgItemMessageW(h,304,EM_SETLIMITTEXT,64,0);
+        SetDlgItemTextW(h,304,n->name);
+        return TRUE;
+    }
+    if(msg==WM_COMMAND && (LOWORD(wp)==IDOK || LOWORD(wp)==IDCANCEL)){
+        CineName *n=(CineName*)GetWindowLongPtrW(h,DWLP_USER);
+        if(n && LOWORD(wp)==IDOK)GetDlgItemTextW(h,304,n->name,65);
+        EndDialog(h,LOWORD(wp));return TRUE;
+    }
+    return FALSE;
+}
+int cine_name(HWND owner,const wchar_t *title,const wchar_t *cancel,wchar_t *name){
+    CineName data={title,cancel,name};
+    return DialogBoxParamW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(303),owner,cine_name_proc,(LPARAM)&data)==IDOK;
+}
+int cine_folder(HWND owner,const wchar_t *title,wchar_t *path){
+    BROWSEINFOW b={0};b.hwndOwner=owner;b.lpszTitle=title;b.ulFlags=BIF_RETURNONLYFSDIRS;
+    LPITEMIDLIST item=SHBrowseForFolderW(&b);
+    if(!item)return 0;
+    int ok=SHGetPathFromIDListW(item,path);CoTaskMemFree(item);return ok;
+}
+int cine_copy(HWND owner,const wchar_t *text){
+    SIZE_T size=(wcslen(text)+1)*sizeof(*text);
+    HGLOBAL data=GlobalAlloc(GMEM_MOVEABLE,size);
+    if(!data)return 0;
+    void *p=GlobalLock(data);
+    if(!p){GlobalFree(data);return 0;}
+    memcpy(p,text,size);GlobalUnlock(data);
+    int ok=0;
+    if(owner && OpenClipboard(owner)){
+        if(EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,data))ok=1;
+        CloseClipboard();
+    }
+    if(!ok)GlobalFree(data);
+    return ok;
+}
+int cine_clock(unsigned long long epoch, unsigned short *parts){
+    ULARGE_INTEGER value;value.QuadPart=epoch*10000ULL+116444736000000000ULL;
+    FILETIME ft={value.LowPart,value.HighPart};
+    SYSTEMTIME utc,local;
+    if(!FileTimeToSystemTime(&ft,&utc)||!SystemTimeToTzSpecificLocalTime(NULL,&utc,&local))return 0;
+    parts[0]=local.wYear;parts[1]=local.wMonth;parts[2]=local.wDay;parts[3]=local.wHour;parts[4]=local.wMinute;return 1;
 }

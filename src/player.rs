@@ -97,17 +97,19 @@ impl State {
         }
     }
     pub fn last_video(&self) -> Option<String> {
+        self.last_path().filter(|source| Path::new(source).exists())
+    }
+    pub fn last_path(&self) -> Option<String> {
         let path = self.dir.join("config/last-video.json");
         if path.metadata().ok()?.len() > 65536 {
             return None;
         }
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         let source = value["path"].as_str()?;
-        (source.len() <= 32768 && (Path::new(source).is_file() || Path::new(source).is_dir()))
-            .then(|| source.to_owned())
+        (!source.is_empty() && source.len() <= 32768).then(|| source.to_owned())
     }
     pub fn remember_last(&self) -> Result<(), String> {
-        if !self.automatic {
+        if self.ux.private || !self.automatic {
             return Ok(());
         }
         let dir = self.dir.join("config");
@@ -353,6 +355,9 @@ impl State {
             self.prefs.swap = false;
         }
     }
+    pub fn current_key(&self) -> Option<&str> {
+        self.history_key.as_deref()
+    }
     pub fn has_saved_tracks(&self) -> bool {
         self.track_choice.is_some()
     }
@@ -460,14 +465,33 @@ fn wants_mvc(m: &Mpv, s: &State) -> bool {
                 Output::Anaglyph | Output::Original => true,
             })
 }
+pub fn open_media(m: &Mpv, s: &mut State, path: &str) -> Result<(), String> {
+    s.ux.cancel_queue_request();
+    if !s.automatic || m.mvc().is_err() {
+        return load(m, s, path, None);
+    }
+    s.disc.decision = None;
+    begin_loading(m, s, mvc::Kind::Validate, path, None)
+}
 pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<(), String> {
     let absolute = crate::disc_menu::source(&std::path::absolute(path).map_err(|e| e.to_string())?);
     if !absolute.exists() {
         return Err(format!("No existe: {}", absolute.display()));
     }
+    let directory = absolute.is_dir();
+    load_checked(m, s, absolute, directory, title, None)
+}
+fn load_checked(
+    m: &Mpv,
+    s: &mut State,
+    absolute: std::path::PathBuf,
+    directory: bool,
+    title: Option<i32>,
+    identity: Option<String>,
+) -> Result<(), String> {
     let path = absolute.to_str().ok_or("Ruta Unicode inválida")?.to_owned();
     let same_source = path == s.source;
-    let disc = absolute.is_dir()
+    let disc = directory
         || absolute
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("iso"));
@@ -519,10 +543,13 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
     let saved = if same_source {
         None
     } else {
-        cineplayer_core::history::History::identity(&absolute).and_then(|k| {
-            cineplayer_core::history::History::read(&s.dir.join("config/resume.json"))
-                .get_tracks(&k)
-        })
+        identity
+            .clone()
+            .or_else(|| cineplayer_core::history::History::identity(&absolute))
+            .and_then(|k| {
+                cineplayer_core::history::History::read(&s.dir.join("config/resume.json"))
+                    .get_tracks(&k)
+            })
     };
     let selected = if native_menu {
         -1
@@ -606,7 +633,7 @@ pub fn load(m: &Mpv, s: &mut State, path: &str, title: Option<i32>) -> Result<()
         s.disc.decision = Some(path.clone());
     }
     if s.history_key.is_none() && s.automatic && !native_menu {
-        s.history_key = cineplayer_core::history::History::identity(&absolute);
+        s.history_key = identity.or_else(|| cineplayer_core::history::History::identity(&absolute));
     }
     if !same_source {
         if s.automatic {
@@ -793,7 +820,7 @@ fn begin_loading(
         mvc::Kind::Menu | mvc::Kind::Titles => "Leyendo estructura del disco…",
         mvc::Kind::MenuRuntime => "Iniciando menú del disco…",
         mvc::Kind::Mvc => "Preparando vídeo MVC…",
-        mvc::Kind::Disc => "Abriendo vídeo…",
+        mvc::Kind::Disc | mvc::Kind::Validate => "Abriendo vídeo…",
     };
     m.set("user-data/enigmax-opening", "yes")?;
     m.command(&[
@@ -821,6 +848,7 @@ pub fn cancel_opening(m: &Mpv, s: &mut State) -> Result<(), String> {
     if !loading(s) {
         return Ok(());
     }
+    s.ux.cancel_queue_request();
     let old = s.loading_rollback.take();
     cancel_loading(s);
     if let Some(old) = old {
@@ -846,8 +874,14 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
         if let Some(loader) = &mut s.loader {
             loader.completed();
         }
+        if result.is_err() {
+            s.ux.cancel_queue_request();
+        }
         let rollback = s.loading_rollback.take();
         let result = match result {
+            Ok(mvc::Completion::Validated(path, dir, key)) => {
+                load_checked(m, s, path, dir, task.title, key)
+            }
             Ok(mvc::Completion::Menu(info)) => {
                 if s.disc.worker {
                     if info.java && !info.java_ready {
@@ -1423,6 +1457,20 @@ pub fn stereo_menu(m: &Mpv, s: &State) -> Result<windows::Menu, String> {
         )
     };
     root.label(&state)?;
+    if detected.packed() {
+        let (w, h) = eye_dimensions(m, detected);
+        let size = if w > 0 && h > 0 {
+            format!("{w}×{h} · ")
+        } else {
+            String::new()
+        };
+        root.label(&format!(
+            "{size}{} · {} {:+.1} %",
+            if s.prefs.swap { "R / L" } else { "L / R" },
+            crate::i18n::tr("Paralaje"),
+            s.parallax * 100.
+        ))?;
+    }
     root.separator();
     for (id, label, checked) in [
         (
@@ -1462,6 +1510,8 @@ pub fn stereo_menu(m: &Mpv, s: &State) -> Result<windows::Menu, String> {
         (1080, "Guardar como predeterminado"),
         (1081, "Guardar perfil para este archivo"),
         (1082, "Cargar perfil de este archivo"),
+        (1084, "Guardar ajuste de estas gafas"),
+        (1085, "Cargar ajuste de estas gafas"),
         (1083, "Restablecer opciones 3D"),
     ] {
         profiles.item(id, label, false)?;
@@ -1482,13 +1532,6 @@ fn append_stereo_controls(advanced: &windows::Menu, s: &State) -> Result<(), Str
 
     advanced.item(1062, "Ajuste de brillo por ojo", false)?;
     advanced.item(1066, "Crosstalk", false)?;
-    let subs = windows::Menu::new()?;
-    for (i, mode) in cineplayer_core::ass3d::Mode::ALL.iter().enumerate() {
-        subs.item(1100 + i as u32, mode.label(), s.prefs.ass_mode == *mode)?;
-    }
-    subs.separator();
-    subs.item(1104, "Información de detección ASS", false)?;
-    advanced.submenu("Subtítulos 3D", subs)?;
     Ok(())
 }
 fn calibration_entries(
@@ -1593,10 +1636,37 @@ pub fn parallax_supported(m: &Mpv, s: &State) -> bool {
             && s.prefs.right_gain == 1.0
             && s.prefs.crosstalk == 0.0)
 }
-fn parallax_entries(value: f32) -> Vec<crate::popup::Entry> {
+fn eye_dimensions(m: &Mpv, l: Layout) -> (u32, u32) {
+    let dimension = |k: &str| {
+        m.get(k)
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_default()
+    };
+    if l == Layout::Mvc {
+        return (0, 0);
+    }
+    let (w, h) = (
+        dimension("video-dec-params/w"),
+        dimension("video-dec-params/h"),
+    );
+    if l.horizontal() {
+        (w / 2, h)
+    } else {
+        (w, h / 2)
+    }
+}
+fn parallax_entries(value: f32, width: u32) -> Vec<crate::popup::Entry> {
     let index = ((value * 1000.0).round() as i32 + 20).clamp(0, 40) as u32;
     let mut number =
         crate::popup::Entry::action(1551, format!("Paralaje: {:+.1} %", value * 100.0));
+    if width > 0 {
+        number.label = format!(
+            "{} {:+.1} % · {:+.1} px",
+            crate::i18n::tr("Paralaje"),
+            value * 100.,
+            value * width as f32 / 2.
+        );
+    }
     number.controls = Some([
         index.checked_sub(1).map(|i| 16000 + i),
         (index < 40).then_some(16001 + index),
@@ -1641,17 +1711,18 @@ fn parallax_editor(m: &Mpv, s: &mut State) -> Result<(), String> {
     loop {
         set_parallax(m, s, s.parallax)?;
         let editor_source = m.get("path");
+        let (width, _) = eye_dimensions(m, s.input_layout(m));
         let result = crate::popup::show_live_panel(
             m,
             "Paralaje / Convergencia",
-            parallax_entries(s.parallax),
+            parallax_entries(s.parallax, width),
             &mut |id| {
                 let index = id
                     .checked_sub(16000)
                     .filter(|i| *i <= 40)
                     .ok_or("Valor de paralaje inválido")?;
                 set_parallax(m, s, (index as f32 - 20.0) / 1000.0)?;
-                Ok(parallax_entries(s.parallax))
+                Ok(parallax_entries(s.parallax, width))
             },
         );
         if m.get("path") != editor_source {
@@ -1750,20 +1821,31 @@ pub fn menu(root: &windows::Menu, m: &Mpv, s: &State, include_stereo: bool) -> R
     }
     if !s.titles.is_empty() {
         let titles = windows::Menu::new()?;
-        for (page, chunk) in s.titles.chunks(20).enumerate() {
+        let mut sorted: Vec<_> = s.titles.iter().enumerate().collect();
+        sorted.sort_by(|(_, a), (_, b)| {
+            a.repeated
+                .cmp(&b.repeated)
+                .then_with(|| b.duration.total_cmp(&a.duration))
+        });
+        let probable = sorted
+            .first()
+            .filter(|(_, t)| t.repeated == 0 && t.duration >= 1800.)
+            .map(|(i, _)| *i);
+        for (page, chunk) in sorted.chunks(20).enumerate() {
             let group = windows::Menu::new()?;
-            for (i, t) in chunk.iter().enumerate() {
+            for &(i, t) in chunk {
                 let secs = t.duration.round() as u64;
                 group.item(
-                    2000 + (page * 20 + i) as u32,
+                    2000 + i as u32,
                     &format!(
-                        "{:05} · {}:{:02}:{:02} · {} clips{}{}",
+                        "{}MPLS {:05} · {}:{:02}:{:02} · {} clips{}{}",
+                        if Some(i) == probable { "★ " } else { "" },
                         t.playlist,
                         secs / 3600,
                         secs / 60 % 60,
                         secs % 60,
                         t.clips,
-                        if t.stereo != 0 { " · 3D" } else { "" },
+                        if t.stereo != 0 { " · MVC 3D" } else { "" },
                         if t.repeated != 0 {
                             " · repeticiones"
                         } else {
@@ -2156,6 +2238,22 @@ fn action_impl(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             s.prefs.sub_pos = position;
             return Ok(());
         }
+        1084 | 1085 => {
+            let path = s
+                .dir
+                .join(format!("config/glasses-{}.ini", s.prefs.glasses as u8));
+            if id == 1084 {
+                return s.save(&path);
+            }
+            let p = Settings::decode(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+            if p.glasses != s.prefs.glasses {
+                return Err("3D".into());
+            }
+            s.prefs.left_gain = p.left_gain;
+            s.prefs.right_gain = p.right_gain;
+            s.prefs.crosstalk = p.crosstalk;
+            s.prefs.algorithm = p.algorithm;
+        }
         1080 => return s.save(&s.dir.join("config/default.ini")),
         1081 => {
             if s.source.is_empty() {
@@ -2462,7 +2560,7 @@ impl State {
         }
     }
     pub fn flush_history(&mut self) {
-        if !self.automatic {
+        if self.ux.private || !self.automatic {
             return;
         }
         let Some(key) = self.history_key.clone() else {
