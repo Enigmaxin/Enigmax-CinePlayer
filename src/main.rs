@@ -271,23 +271,26 @@ fn chapter_navigation(m: &Mpv, step: Option<i32>) -> Result<(), String> {
     }
     Ok(())
 }
-fn help(m: &Mpv) -> Result<(), String> {
-    if popup::stereo(m) {
-        windows::player_message(
-            m,
-            &format!(
-                "{APP_NAME_VERSION}\nCtrl+O: abrir vídeo\nClic derecho / M: menú general\nCtrl+3: vídeo 3D\nEspacio: pausa\nF / doble clic: pantalla completa\n−10 / +10 y flechas: buscar\n1: tamaño original\nQ: cerrar"
-            ),
-            false,
-        );
-        return Ok(());
+fn help(m: &Mpv, s: &mut State) -> Result<(), String> {
+    let mut entries = vec![popup::Entry::action(8504, "Controles y mando".into())];
+    for key in [
+        "Ctrl+O: abrir vídeo",
+        "Clic derecho / M: menú general",
+        "Ctrl+3: vídeo 3D",
+        "Espacio: pausa",
+        "F / doble clic: pantalla completa",
+        "−10 / +10 y flechas: buscar",
+        "1: tamaño original",
+        "Q: cerrar",
+    ] {
+        let mut row = popup::Entry::action(0, key.into());
+        row.enabled = false;
+        entries.push(row);
     }
-    text(
-        m,
-        &format!(
-            "{APP_NAME_VERSION}\nArrastra un vídeo aquí o pulsa Ctrl+O\nClic derecho / M: menú general · Ctrl+3: vídeo 3D\nEspacio: pausa · F / doble clic: pantalla completa\nFlechas: avanzar/retroceder · 1: ventana al tamaño original\nF1: ayuda · Q: cerrar"
-        ),
-    )
+    if popup::show(m, APP_NAME_VERSION, entries)? == 8504 {
+        ux::action(m, s, 8504)?;
+    }
+    Ok(())
 }
 
 fn runtime_error(m: &Mpv, dir: &std::path::Path, context: &str, error: &str) {
@@ -882,7 +885,7 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
                 info(m, s);
                 return Ok(());
             }
-            54 => return help(m),
+            54 => return help(m, s),
             56 => {
                 windows::player_message(
                     m,
@@ -1593,7 +1596,7 @@ fn run() -> Result<(), String> {
                 }
                 "sub" => open(&m, &mut state, true),
                 "original" => original(&m),
-                "help" => help(&m),
+                "help" => help(&m, &mut state),
                 _ => Ok(()),
             };
             if let Err(e) = result {
@@ -2300,10 +2303,10 @@ mod tests {
         let configuration = items.iter().find(|e| e.label == "Configuración").unwrap();
         let mut configuration_actions = std::collections::BTreeMap::new();
         leaves(&configuration.children, &mut configuration_actions);
-        for id in [8501, 8502, 8505, 8506, 8550, 8551, 8552, 8553] {
+        for id in [8501, 8502, 8503, 8504, 8505, 8506, 8550, 8551, 8552, 8553] {
             assert!(!configuration_actions.contains_key(&id));
         }
-        for id in [8503, 8504, 8530, 8531, 8540, 8541, 8542, 8543, 8554] {
+        for id in [8533, 8534, 8530, 8531, 8540, 8541, 8542, 8543, 8554] {
             assert!(configuration_actions.contains_key(&id));
         }
         let navigation = items.iter().find(|e| e.label == "Navegación").unwrap();

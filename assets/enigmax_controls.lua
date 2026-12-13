@@ -402,6 +402,7 @@ mp.set_key_bindings(ux_keys,'enigmax_ux','force')
 mp.register_script_message('experience',function(body)
     local settings=utils.parse_json(body)
     if not settings then return end
+    outside_since=nil
     hide_delay=tonumber(settings.hide) or 0.45
     large_controls=settings.large==true
     pinned=settings.pinned==true

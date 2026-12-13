@@ -121,12 +121,24 @@ fn configuration_retains_unique_options_in_every_locale() {
         crate::i18n::save(temp.path(), index).unwrap();
         let menu = crate::configuration_menu(&s).unwrap();
         let entries = menu.entries().unwrap();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|e| !matches!(e.id, 8503 | 8504)));
+        let controls = entries
+            .iter()
+            .find(|e| e.children.iter().any(|row| row.id == 8534))
+            .unwrap();
+        let checked = controls
+            .children
+            .iter()
+            .filter(|row| row.checked && matches!(row.id, 8531 | 8540..=8543))
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        assert_eq!(checked, [8540]);
         let labels: std::collections::BTreeSet<_> = entries
             .iter()
             .map(|e| crate::i18n::tr(&e.label).into_owned())
             .collect();
-        assert_eq!(labels.len(), 5);
+        assert_eq!(labels.len(), 3);
         assert!(labels.iter().all(|label| !label.trim().is_empty()));
         assert_eq!(entries.iter().filter(|e| e.id == 8554).count(), 1);
     }

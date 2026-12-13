@@ -1984,6 +1984,7 @@ pub fn ask_view(m: &Mpv, s: &mut State) -> Result<(), String> {
 }
 fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
     use crate::cinema_dialog::{self, Choice};
+    let input = s.input_layout(m);
     let active = match (s.prefs.output, s.prefs.delivery) {
         (Output::Original, stereo::Delivery::Anamorphic) => "SBS Anamórfico",
         (Output::Original, stereo::Delivery::FramePack) => "Frame Packing",
@@ -1996,7 +1997,7 @@ fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
         &format!(
             "{}: {} · {}: {}",
             crate::i18n::tr("Formato detectado"),
-            crate::i18n::tr(layout_label(s.input_layout(m))),
+            crate::i18n::tr(layout_label(input)),
             crate::i18n::tr("Modo actual"),
             crate::i18n::tr(active)
         ),
@@ -2005,7 +2006,12 @@ fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
                 id: 1020,
                 title: "3D Original",
                 description: "",
-                image: 0,
+                image: match input {
+                    Layout::HalfSbs => 5,
+                    Layout::FullOu => 6,
+                    Layout::HalfOu => 7,
+                    _ => 0,
+                },
             },
             Choice {
                 id: 1210,

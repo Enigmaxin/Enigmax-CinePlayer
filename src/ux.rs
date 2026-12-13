@@ -315,22 +315,34 @@ fn disabled(label: &str) -> Entry {
     e
 }
 pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
-    for (id, label) in [(8503, "Ajustes y su alcance"), (8504, "Controles y mando")] {
-        root.item(id, label, false)?;
-    }
     let appearance = windows::Menu::new()?;
+    let timed = !s.ux.pinned;
+    let preset = timed && s.features.prefs.cursor;
+    appearance.item(
+        8534,
+        "Estándar",
+        preset && !s.ux.large && s.ux.hide_ms == 450,
+    )?;
     appearance.item(
         8533,
         "TV / VR",
-        s.ux.large && !s.ux.pinned && s.ux.hide_ms == 4000 && s.features.prefs.cursor,
+        preset && s.ux.large && s.ux.hide_ms == 4000,
     )?;
+    appearance.separator();
     appearance.item(8530, "Controles grandes", s.ux.large)?;
-    appearance.item(8531, "Mantener controles visibles", s.ux.pinned)?;
+    appearance.separator();
+    appearance.label("Visibilidad")?;
+    appearance.item(8531, "Siempre visibles", s.ux.pinned)?;
     for (i, n) in [450, 1000, 2000, 4000].iter().enumerate() {
+        let value = if *n == 450 {
+            crate::i18n::tr("0,45 s").into_owned()
+        } else {
+            format!("{} s", n / 1000)
+        };
         appearance.item(
             8540 + i as u32,
-            &format!("{} · {n} ms", crate::i18n::tr("Ocultar controles tras")),
-            s.ux.hide_ms == *n,
+            &format!("{} {value}", crate::i18n::tr("Ocultar controles tras")),
+            timed && s.ux.hide_ms == *n,
         )?;
     }
     root.submenu("Presentación de controles", appearance)?;
@@ -840,14 +852,6 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             }
             Ok(())
         }
-        8503 => {
-            windows::player_message(
-                m,
-                "Los ajustes de subtítulos, brillo por ojo y crosstalk se guardan automáticamente.\nEl paralaje vuelve a cero al abrir otro archivo.\nLos perfiles de pantalla se guardan solo cuando lo solicitas.\nCancelar ajustes recupera los valores al abrir el panel.",
-                false,
-            );
-            Ok(())
-        }
         8505 => {
             windows::player_message(
                 m,
@@ -972,9 +976,9 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             s.ux.queue.clear();
             Ok(())
         }
-        8533 => {
-            s.ux.large = true;
-            s.ux.hide_ms = 4000;
+        8533 | 8534 => {
+            s.ux.large = id == 8533;
+            s.ux.hide_ms = if s.ux.large { 4000 } else { 450 };
             s.ux.pinned = false;
             if !s.features.prefs.cursor {
                 crate::action(m, s, crate::Action::Id(7002))?;
@@ -985,9 +989,12 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
         8530..=8532 | 8540..=8543 => {
             match id {
                 8530 => s.ux.large = !s.ux.large,
-                8531 => s.ux.pinned = !s.ux.pinned,
+                8531 => s.ux.pinned = true,
                 8532 => s.ux.shortcuts = !s.ux.shortcuts,
-                _ => s.ux.hide_ms = [450, 1000, 2000, 4000][(id - 8540) as usize],
+                _ => {
+                    s.ux.pinned = false;
+                    s.ux.hide_ms = [450, 1000, 2000, 4000][(id - 8540) as usize];
+                }
             }
             s.ux.configure(m)?;
             s.ux.save(&s.dir)
@@ -1460,6 +1467,32 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn help_opens_shortcuts_and_persists_only_the_edited_binding() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let d = tempfile::tempdir().unwrap();
+        let mut m = real_player(root);
+        let mut s = State::new(d.path(), true);
+        player::load(
+            &m,
+            &mut s,
+            root.join("verificacion/muestras/quality-pistas-qa.mkv")
+                .to_str()
+                .unwrap(),
+            None,
+        )
+        .unwrap();
+        wait_media(&mut m, &mut s);
+        let path = m.get("path");
+        let pause = m.get("pause");
+        let mut expected = s.ux.keys.clone();
+        expected[0] = "F2".into();
+        driver(&mut m, root, json!([8504, 8560, 8744]));
+        crate::help(&m, &mut s).unwrap();
+        assert_eq!(Ux::load(d.path()).keys, expected);
+        assert_eq!(m.get("path"), path);
+        assert_eq!(m.get("pause"), pause);
+    }
+    #[test]
     fn subtitle_cancel_and_undo_preserve_transport_and_pause_in_every_projection() {
         use cineplayer_core::stereo::{Delivery, Layout, Output};
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1653,8 +1686,18 @@ mod tests {
             action(&m, &mut s, id).unwrap();
         }
         let next = Ux::load(d.path());
-        assert!(next.large && next.pinned);
+        assert!(next.large && !next.pinned);
         assert_eq!(next.hide_ms, 2000);
+        for (id, large, pin, ms) in [
+            (8531, true, true, 2000),
+            (8531, true, true, 2000),
+            (8533, true, false, 4000),
+            (8534, false, false, 450),
+        ] {
+            action(&m, &mut s, id).unwrap();
+            let saved = Ux::load(d.path());
+            assert_eq!((saved.large, saved.pinned, saved.hide_ms), (large, pin, ms));
+        }
         s.disc.native = true;
         s.ux.autoplay = true;
         s.ux.queue.push("never-open.mkv".into());

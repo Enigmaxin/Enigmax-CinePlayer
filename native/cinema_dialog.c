@@ -60,22 +60,30 @@ static void tint(HDC dc, RECT r, COLORREF color, BYTE alpha) {
     SelectObject(source,old); DeleteObject(bitmap); DeleteDC(source);
 }
 static void image(CineDialog *d,HDC dc,RECT r,int which) {
-    // Source rectangles address only photographs in the embedded design atlas.
-    static const int crops[5][4]={{0,0,703,259},{0,269,703,267},{703,0,380,200},
-                                 {703,202,380,209},{703,412,380,224}};
-    if(!d->atlas) return;
-    int i=(which>=0 && which<5)?which:1; const int *c=crops[i]; GpGraphics *g=NULL;
-    if(GdipCreateFromHDC(dc,&g)==Ok) {
-        GdipSetInterpolationMode(g,InterpolationModeHighQualityBicubic);
-        GdipDrawImageRectRectI(g,d->atlas,r.left,r.top,r.right-r.left,r.bottom-r.top,
-                             c[0],c[1],c[2],c[3],UnitPixel,NULL,NULL,NULL);
-        GdipDeleteGraphics(g);
-    }
+    // Only the two photographic areas of the approved moon artwork are sampled.
+    // 0 MVC/Full SBS, 1 mono, 2 anaglyph, 3 anamorphic, 4 frame pack,
+    // 5 half SBS, 6 full over/under, 7 half over/under.
+    if(!d->atlas || r.right<=r.left || r.bottom<=r.top)return;
+    const int vertical=which==4 || which==6 || which==7;
+    int nx=(which==0 || which==3 || which==5)?2:1,ny=vertical?2:1;
+    int fw=which==0?3840:1920,fh=which==4?2205:which==6?2160:1080;
+    int rw=r.right-r.left,rh=r.bottom-r.top;
+    double factor=fmin((double)rw/fw,(double)rh/fh);
+    int w=max(1,(int)(fw*factor/nx+0.5)),h=max(1,(int)((which==4?1080:fh/ny)*factor+0.5));
+    int gap=which==4?max(1,(int)(45*factor+0.5)):0;
+    int x=r.left+(rw-w*nx)/2,y=r.top+(rh-h*ny-gap)/2;
+    FillRect(dc,&r,GetStockObject(BLACK_BRUSH));
+    GpGraphics *g=NULL;
+    if(GdipCreateFromHDC(dc,&g)!=Ok)return;
+    GdipSetInterpolationMode(g,InterpolationModeHighQualityBicubic);
+    for(int j=0;j<ny;j++)for(int i=0;i<nx;i++)
+        GdipDrawImageRectRectI(g,d->atlas,x+i*w,y+j*(h+gap),w,h,which==2?1122:596,174,472,265,UnitPixel,NULL,NULL,NULL);
+    GdipDeleteGraphics(g);
 }
 static void rectangle(HDC dc,int x,int y,int w,int h) { RoundRect(dc,x,y,x+w,y+h,4,4); }
 static void line(HDC dc,int x,int y,int a,int b) { MoveToEx(dc,x,y,NULL); LineTo(dc,a,b); }
 static void icon(CineDialog *d,HDC dc,int x,int y,int mode,int color) {
-    int w=px(d,78),h=px(d,48),t=max(1,px(d,2));
+    int w=px(d,d->glasses?78:45),h=px(d,d->glasses?48:28),t=max(1,px(d,2));
     HPEN pen=CreatePen(PS_SOLID,t,RGB(226,235,237)); HGDIOBJ op=SelectObject(dc,pen);
     HGDIOBJ ob=SelectObject(dc,GetStockObject(NULL_BRUSH));
     if(mode==0) {
@@ -145,20 +153,16 @@ static void layout(CineDialog *d) {
     d->title_font=font(max(10,px(d,21)),600); d->body_font=font(max(9,px(d,16)),400);
     d->brand_font=font(max(11,px(d,16)),500);
     int margin=px(d,24),gap=px(d,16),top=px(d,152),cw=(d->width-2*margin-2*gap)/3;
+    if(!d->glasses)top=max(46,px(d,111));
     int content=d->height-top-margin-gap;
     int upper=content*60/100,lower=content-upper,bottom=top+upper+gap;
     for(int i=0;i<d->count;i++) {
         int x,y,w,h;
         if(!d->glasses) {
-            int left=(d->width-2*margin-gap)*45/100;
-            int rows=i<2?2:3, row=i<2?i:i-2;
-            int total=d->height-top-max(32,px(d,55));
-            int available=total-(rows-1)*gap;
-            int start=available*row/rows, end=available*(row+1)/rows;
-            x=i<2?margin:margin+left+gap;
-            y=top+start+row*gap;
-            w=i<2?left:d->width-margin-x;
-            h=end-start;
+            int available=d->height-top-max(28,px(d,55))-gap;
+            h=available/2;w=cw;
+            x=i<3?margin+i*(cw+gap):(d->width-2*cw-gap)/2+(i-3)*(cw+gap);
+            y=i<3?top:top+h+gap;
         } else if(i<3) { x=margin+i*(cw+gap); y=top; w=cw; h=upper; }
         else { w=(d->width-2*margin-gap)/2; x=margin+(i-3)*(w+gap); y=bottom; h=lower; }
         SetWindowPos(d->buttons[i],NULL,x,y,max(1,w),max(1,h),SWP_NOZORDER|SWP_NOACTIVATE);
@@ -209,33 +213,34 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
     int pad=px(d,12);
     const CineChoice *c=&d->choices[index];
     if(!d->glasses) {
-        BOOL side=index>=2;
-        int header=max(26,px(d,70));
-        RECT photo=side?(RECT){w*55/100,pad,w-pad,h-pad}:
-                        (RECT){pad,header,w-pad,h-pad};
+        int caption=min(h/2,max(24,px(d,56)));
+        RECT photo={2,2,w-2,h-caption};
         image(d,dc,photo,c->image);
-        int iw=px(d,78),ih=px(d,48);
-        int ix=2*pad,iy=side?(h-ih)/2:(header-ih)/2;
-        icon(d,dc,ix,iy,c->image,0);
-        int text_right=side?photo.left-pad:w-pad;
-        int tx=ix+iw+pad;
-        int desc_height=c->description && c->description[0]?max(20,px(d,42)):0;
-        RECT title={tx,pad,text_right,(side?h:header)-pad-desc_height};
-        text(dc,d->title_font,title,c->title,RGB(243,248,254),DT_WORDBREAK|DT_END_ELLIPSIS);
-        RECT desc={tx,title.bottom,text_right,h-pad};
-        text(dc,d->body_font,desc,c->description,RGB(188,213,230),DT_WORDBREAK);
+        int iw=px(d,45),ih=px(d,28),tx=pad;
+        if(w>=155){
+            icon(d,dc,pad,h-(caption+ih)/2,index,0);
+            tx+=iw+pad;
+        }
+        int note=index==4?max(10,px(d,18)):0;
+        RECT title={tx,h-caption,w-pad,h-note};
+        text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        if(note){
+            RECT desc={tx,h-note-2,w-pad,h-2};
+            text(dc,d->body_font,desc,c->description,RGB(188,213,230),DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+        }
     } else {
         BOOL lower=index>=3;
         RECT photo={pad,pad,w-pad,h*52/100};
         if(lower) {photo.right=w*55/100;photo.bottom=h-pad;}
-        image(d,dc,photo,2);
+        image(d,dc,photo,1);
         tint(dc,photo,RGB(10,15,20),112);
         int ix=(photo.left+photo.right-px(d,78))/2,iy=(photo.top+photo.bottom-px(d,48))/2;
         icon(d,dc,ix,iy,2,index);
         RECT title={lower?photo.right+pad:pad,lower?pad:photo.bottom+pad,w-pad,h-pad};
         text(dc,d->title_font,title,c->title,RGB(243,248,254),DT_WORDBREAK|DT_CENTER);
     }
-    HPEN pen=CreatePen(PS_SOLID,max(1,px(d,1)),(di->itemState&(ODS_FOCUS|ODS_SELECTED))?RGB(159,224,255):RGB(91,133,161));
+    BOOL focus=(di->itemState&(ODS_FOCUS|ODS_SELECTED))!=0;
+    HPEN pen=CreatePen(PS_SOLID,focus?max(2,px(d,3)):1,focus?RGB(95,203,255):RGB(57,92,124));
     HGDIOBJ op=SelectObject(dc,pen),ob=SelectObject(dc,GetStockObject(NULL_BRUSH));
     RoundRect(dc,0,0,w,h,px(d,16),px(d,16)); SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(pen);
     BitBlt(di->hDC,0,0,w,h,dc,0,0,SRCCOPY);SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);
@@ -270,6 +275,13 @@ static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         PAINTSTRUCT ps;HDC dc=BeginPaint(window,&ps);
         if(d->background) {HDC bg=CreateCompatibleDC(dc);HGDIOBJ old=SelectObject(bg,d->background);
             BitBlt(dc,0,0,d->width,d->height,bg,0,0,SRCCOPY);SelectObject(bg,old);DeleteDC(bg);}
+        if(!d->glasses){
+            int edge=max(32,px(d,82)),mid=max(25,px(d,62));
+            RECT title={edge,2,d->width-edge,mid};
+            RECT info={6,mid,d->width-6,max(44,px(d,101))};
+            text(dc,d->heading_font,title,d->heading,RGB(246,250,255),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+            text(dc,d->body_font,info,d->subtitle,RGB(184,210,236),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+        }else{
         int logo_size=max(16,px(d,38));
         HICON logo=LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(1),IMAGE_ICON,
                               logo_size,logo_size,LR_SHARED);
@@ -281,6 +293,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         text(dc,d->heading_font,heading,d->heading,RGB(242,245,247),DT_SINGLELINE|DT_END_ELLIPSIS);
         RECT sub={px(d,25),max(heading.bottom,px(d,107)),d->width-px(d,25),px(d,149)};
         text(dc,d->body_font,sub,d->subtitle,RGB(177,196,206),DT_SINGLELINE|DT_END_ELLIPSIS);
+        }
         if(!d->glasses) {
             RECT note={px(d,25),d->height-max(26,px(d,34)),
                        d->width-px(d,36)-max(132,px(d,256)),d->height-2};
