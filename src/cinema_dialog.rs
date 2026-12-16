@@ -51,6 +51,14 @@ pub fn show(
             })
             .collect::<Vec<_>>();
         if !glasses {
+            entries[2].label = crate::i18n::tr(choices[2].title).into_owned();
+            entries.insert(
+                3,
+                crate::popup::Entry::action(
+                    1234,
+                    format!("▶ {}", crate::i18n::tr(choices[2].description)),
+                ),
+            );
             entries.push(crate::popup::Entry::action(
                 1232,
                 "Formato 3D de entrada".into(),

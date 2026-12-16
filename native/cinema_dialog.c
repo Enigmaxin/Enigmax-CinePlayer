@@ -15,7 +15,7 @@
 
 typedef struct { int id; const wchar_t *title, *description; int image; } CineChoice;
 typedef struct {
-    HWND window, owner, buttons[5], close, back, options;
+    HWND window, owner, buttons[5], close, back, options, quick;
     const wchar_t *heading, *subtitle;
     const wchar_t *const *labels;
     const CineChoice *choices;
@@ -165,6 +165,11 @@ static void layout(CineDialog *d) {
             y=i<3?top:top+h+gap;
         } else if(i<3) { x=margin+i*(cw+gap); y=top; w=cw; h=upper; }
         else { w=(d->width-2*margin-gap)/2; x=margin+(i-3)*(w+gap); y=bottom; h=lower; }
+        if(i==2 && d->quick) {
+            int strip=min(h/3,max(18,px(d,30)));
+            SetWindowPos(d->quick,NULL,x,y+h-strip,w,strip,SWP_NOZORDER|SWP_NOACTIVATE);
+            h-=strip;
+        }
         SetWindowPos(d->buttons[i],NULL,x,y,max(1,w),max(1,h),SWP_NOZORDER|SWP_NOACTIVATE);
     }
     SetWindowPos(d->close,NULL,d->width-px(d,76),px(d,10),px(d,56),px(d,44),SWP_NOZORDER|SWP_NOACTIVATE);
@@ -178,7 +183,7 @@ static void layout(CineDialog *d) {
     for(int i=0;i<d->count;i++)InvalidateRect(d->buttons[i],NULL,FALSE);
 }
 static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
-    if(di->CtlID==9001 || di->CtlID==9002 || di->CtlID==9003) {
+    if(di->CtlID==9001 || di->CtlID==9002 || di->CtlID==9003 || di->CtlID==9004) {
         HDC bg=CreateCompatibleDC(di->hDC);HGDIOBJ old=SelectObject(bg,d->background);
         RECT screen;GetWindowRect(di->hwndItem,&screen);POINT p={screen.left,screen.top};ScreenToClient(d->window,&p);
         BitBlt(di->hDC,0,0,di->rcItem.right,di->rcItem.bottom,bg,p.x,p.y,SRCCOPY);
@@ -195,7 +200,7 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
             pen=CreatePen(PS_SOLID,max(2,px(d,2)),RGB(255,255,255));SelectObject(di->hDC,pen);
             int cx=r.right/2,cy=r.bottom/2,a=max(6,px(d,9));
             line(di->hDC,cx-a,cy-a,cx+a,cy+a);line(di->hDC,cx+a,cy-a,cx-a,cy+a);
-        } else text(di->hDC,d->body_font,r,di->CtlID==9003?d->labels[3]:d->labels[2],RGB(243,250,249),DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+        } else text(di->hDC,d->body_font,r,di->CtlID==9004?d->choices[2].description:(di->CtlID==9003?d->labels[3]:d->labels[2]),RGB(243,250,249),DT_SINGLELINE|DT_CENTER|DT_VCENTER);
         SelectObject(di->hDC,op);SelectObject(di->hDC,ob);DeleteObject(pen);DeleteObject(brush);
         if(di->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(di->hDC,&r);}
         return;
@@ -266,6 +271,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         int id=LOWORD(wp);
         if(id>=200 && id<200+d->count) { d->result=d->choices[id-200].id;DestroyWindow(window); }
         else if(id==9001)DestroyWindow(window);
+        else if(id==9004){d->result=1234;DestroyWindow(window);}
         else if(id==9003){d->result=1233;DestroyWindow(window);}
         else if(id==9002) {d->result=1231;DestroyWindow(window);}
         return 0; }
@@ -339,6 +345,7 @@ int cine_choose(HWND owner,const wchar_t *heading,const wchar_t *subtitle,const 
     int dark=1,round=2;DwmSetWindowAttribute(d.window,20,&dark,sizeof(dark));DwmSetWindowAttribute(d.window,33,&round,sizeof(round));
     for(int i=0;i<count;i++)d.buttons[i]=CreateWindowExW(0,L"BUTTON",choices[i].title,
         WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,d.window,(HMENU)(INT_PTR)(200+i),instance,NULL);
+    if(!glasses)d.quick=CreateWindowExW(0,L"BUTTON",choices[2].description,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,d.window,(HMENU)9004,instance,NULL);
     d.close=CreateWindowExW(0,L"BUTTON",labels[1],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,d.window,(HMENU)9001,instance,NULL);
     if(glasses)d.back=CreateWindowExW(0,L"BUTTON",labels[2],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,d.window,(HMENU)9002,instance,NULL);
     if(!glasses)d.options=CreateWindowExW(0,L"BUTTON",labels[3],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,d.window,(HMENU)9003,instance,NULL);

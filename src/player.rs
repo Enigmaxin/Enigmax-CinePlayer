@@ -27,7 +27,9 @@ struct Opening {
     kind: mvc::Kind,
     path: String,
     title: Option<i32>,
+    waiting_since: Option<std::time::Instant>,
     saved_resume: Option<String>,
+    recent: Option<(String, bool)>,
     startup: bool,
     history_asked: bool,
 }
@@ -72,6 +74,7 @@ pub struct State {
     history: cineplayer_core::history::History,
     history_key: Option<String>,
     history_asked: bool,
+    recent_choice: Option<(String, bool)>,
     history_last: Option<cineplayer_core::history::Position>,
     history_flushed: std::time::Instant,
     last_remembered: bool,
@@ -165,11 +168,13 @@ impl State {
             || (self.disc.native && path == "bd://menu")
             || path == format!("cine-disc://{}", self.generation)
             || (!self.titles.is_empty() && path == format!("bd://mpls/{:05}", self.title));
-        let own_file = Path::new(&path)
-            .canonicalize()
-            .ok()
-            .zip(Path::new(&self.source).canonicalize().ok())
-            .is_some_and(|(a, b)| a == b);
+        let own_file = path == self.source
+            || (!own_transport
+                && Path::new(&path)
+                    .canonicalize()
+                    .ok()
+                    .zip(Path::new(&self.source).canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b));
         if !own_transport && !own_file {
             return Ok(());
         }
@@ -305,6 +310,7 @@ impl State {
             },
             history_key: None,
             history_asked: false,
+            recent_choice: None,
             history_last: None,
             history_flushed: std::time::Instant::now(),
             last_remembered: false,
@@ -344,6 +350,7 @@ impl State {
         self.resume_requested = false;
         self.history_key = None;
         self.history_asked = false;
+        self.recent_choice = None;
         self.history_last = None;
         // A position saved for an internal transport reload belongs to that
         // opening only. A new drop/open must not inherit its pending seek.
@@ -812,7 +819,9 @@ fn begin_loading(
         kind,
         path: path.into(),
         title,
+        waiting_since: Some(std::time::Instant::now()),
         saved_resume: None,
+        recent: None,
         startup: false,
         history_asked: false,
     });
@@ -826,8 +835,16 @@ fn begin_loading(
     m.command(&[
         "show-text",
         &format!(
-            "{}\n{}",
+            "{} · {}\n{}",
             crate::i18n::tr(label),
+            Path::new(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(100)
+                .collect::<String>(),
             crate::i18n::tr("Escape: cancelar apertura")
         ),
         "30000",
@@ -863,6 +880,26 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
     loop {
         let result = s.loader.as_mut().and_then(|l| l.poll());
         let Some((id, result)) = result else {
+            if let Some(task) = s.opening.as_mut()
+                && task
+                    .waiting_since
+                    .is_some_and(|t| t.elapsed().as_secs() >= 4)
+            {
+                task.waiting_since = None;
+                m.command(&[
+                    "show-text",
+                    &format!(
+                        "{} · {}\n{}",
+                        crate::i18n::tr("Esperando datos del archivo"),
+                        Path::new(&task.path)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        crate::i18n::tr("Escape: cancelar apertura")
+                    ),
+                    "60000",
+                ])?;
+            }
             return Ok(());
         };
         if !s.opening.as_ref().is_some_and(|o| o.id == id) {
@@ -878,6 +915,7 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
             s.ux.cancel_queue_request();
         }
         let rollback = s.loading_rollback.take();
+        let generation = s.generation;
         let result = match result {
             Ok(mvc::Completion::Validated(path, dir, key)) => {
                 load_checked(m, s, path, dir, task.title, key)
@@ -932,16 +970,38 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
                 s.applied = None;
                 let _ = apply(m, s);
             }
+            if task.recent.is_some()
+                && task.kind == mvc::Kind::Validate
+                && s.automatic
+                && !s.closing
+            {
+                let choice = windows::choose(
+                    m,
+                    "No se pudo reproducir el archivo",
+                    &format!("{}\n{e}", task.path),
+                    &[(1, "Localizar archivo…"), (2, "Cancelar")],
+                )?;
+                if choice == 1
+                    && let Some(file) = windows::open_file(crate::owner(m), false)?
+                {
+                    return open_media(m, s, file.to_str().ok_or("Ruta Unicode inválida")?);
+                }
+                return Ok(());
+            }
             return Err(format!("No se pudo preparar {}: {e}", task.path));
         }
         if loading(s) && s.loading_rollback.is_none() {
             s.loading_rollback = rollback;
         }
         if let Some(next) = &mut s.opening {
+            next.recent = task.recent;
             next.saved_resume = task.saved_resume;
             next.startup = task.startup;
             next.history_asked = task.history_asked;
         } else {
+            if generation != s.generation {
+                s.recent_choice = task.recent.filter(|(key, _)| !key.is_empty());
+            }
             if let Some(position) = task.saved_resume {
                 s.resume = Some(position);
                 s.resume_requested = false;
@@ -959,6 +1019,22 @@ pub fn poll_loading(m: &Mpv, s: &mut State) -> Result<(), String> {
         }
         return Ok(());
     }
+}
+pub fn open_recent(
+    m: &Mpv,
+    s: &mut State,
+    path: &str,
+    key: &str,
+    resume: bool,
+) -> Result<(), String> {
+    let generation = s.generation;
+    open_media(m, s, path)?;
+    if let Some(task) = s.opening.as_mut() {
+        task.recent = Some((key.into(), resume));
+    } else if generation != s.generation {
+        s.recent_choice = Some((key.into(), resume));
+    }
+    Ok(())
 }
 pub fn resume_last(m: &Mpv, s: &mut State) -> Result<(), String> {
     if s.automatic {
@@ -1655,6 +1731,19 @@ fn eye_dimensions(m: &Mpv, l: Layout) -> (u32, u32) {
         (w, h / 2)
     }
 }
+pub fn wheel_parallax(m: &Mpv, s: &mut State, delta: i32) -> Result<(), String> {
+    let next = ((s.parallax * 1000.).round() as i32 + delta).clamp(-20, 20) as f32 / 1000.;
+    if next == s.parallax || !parallax_supported(m, s) {
+        return Ok(());
+    }
+    set_parallax(m, s, next)?;
+    if next == 0.0 {
+        s.parallax_ready = false;
+        s.applied = None;
+        apply(m, s)?;
+    }
+    Ok(())
+}
 fn parallax_entries(value: f32, width: u32) -> Vec<crate::popup::Entry> {
     let index = ((value * 1000.0).round() as i32 + 20).clamp(0, 40) as u32;
     let mut number =
@@ -1808,6 +1897,38 @@ fn calibration_panel_entries(
     }
     Ok(rows)
 }
+// Group similar main-length playlists by authored number. No claim about episode order.
+fn episode_block(sorted: &[(usize, &mvc::Title)]) -> usize {
+    let Some((_, first)) = sorted.first() else {
+        return 0;
+    };
+    if !(900.0..=4200.0).contains(&first.duration) {
+        return 0;
+    }
+    let n = sorted
+        .iter()
+        .take_while(|(_, t)| {
+            t.repeated == 0 && t.duration >= first.duration * 0.88 && t.stereo == first.stereo
+        })
+        .count();
+    if n >= 3 && sorted[0].1.duration - sorted[n - 1].1.duration >= 1. {
+        n
+    } else {
+        0
+    }
+}
+#[test]
+fn similar_playlists_exclude_extras_and_duplicates() {
+    let entries = [2440., 2420., 2400., 210.].map(|duration| mvc::Title {
+        duration,
+        ..Default::default()
+    });
+    let rows = entries.iter().enumerate().collect::<Vec<_>>();
+    assert_eq!(episode_block(&rows), 3);
+    assert_eq!(episode_block(&rows[..2]), 0);
+    assert_eq!(episode_block(&[rows[0]; 3]), 0);
+    assert_eq!(episode_block(&[]), 0);
+}
 pub fn quality_menu(s: &State) -> Result<windows::Menu, String> {
     let menu = windows::Menu::new()?;
     for (i, v) in Quality::ALL.iter().enumerate() {
@@ -1827,24 +1948,52 @@ pub fn menu(root: &windows::Menu, m: &Mpv, s: &State, include_stereo: bool) -> R
                 .cmp(&b.repeated)
                 .then_with(|| b.duration.total_cmp(&a.duration))
         });
+        let series = episode_block(&sorted);
+        if series > 0 {
+            sorted[..series].sort_by_key(|(_, t)| t.playlist);
+        }
         let probable = sorted
             .first()
-            .filter(|(_, t)| t.repeated == 0 && t.duration >= 1800.)
+            .filter(|(_, t)| series == 0 && t.repeated == 0 && t.duration >= 1800.)
             .map(|(i, _)| *i);
         for (page, chunk) in sorted.chunks(20).enumerate() {
             let group = windows::Menu::new()?;
-            for &(i, t) in chunk {
+            for (slot, &(i, t)) in chunk.iter().enumerate() {
+                let pos = page * 20 + slot;
+                let prefix = if pos < series {
+                    format!("{} {} · ", crate::i18n::tr("Título"), pos + 1)
+                } else if Some(i) == probable {
+                    "★ ".to_owned()
+                } else {
+                    String::new()
+                };
+                let delta = if probable.is_some()
+                    && pos != 0
+                    && t.repeated == 0
+                    && t.duration >= 3600.
+                    && t.duration >= sorted[0].1.duration * 0.75
+                {
+                    let secs = (sorted[0].1.duration - t.duration).round() as u64;
+                    if secs >= 1 {
+                        format!(" · −{}:{:02}", secs / 60, secs % 60)
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
                 let secs = t.duration.round() as u64;
                 group.item(
                     2000 + i as u32,
                     &format!(
-                        "{}MPLS {:05} · {}:{:02}:{:02} · {} clips{}{}",
-                        if Some(i) == probable { "★ " } else { "" },
+                        "{}MPLS {:05} · {}:{:02}:{:02} · {} clips{}{}{}",
+                        prefix,
                         t.playlist,
                         secs / 3600,
                         secs / 60 % 60,
                         secs % 60,
                         t.clips,
+                        delta,
                         if t.stereo != 0 { " · MVC 3D" } else { "" },
                         if t.repeated != 0 {
                             " · repeticiones"
@@ -1953,7 +2102,7 @@ pub fn ask_view(m: &Mpv, s: &mut State) -> Result<(), String> {
             }
         }
         loop {
-            let id = view_dialog(m, s, true)?;
+            let id = view_dialog(m, s, true, true)?;
             if id == 1232 {
                 let format = layout_menu(s)?.show(m)?;
                 if format != 0 {
@@ -1976,13 +2125,13 @@ pub fn ask_view(m: &Mpv, s: &mut State) -> Result<(), String> {
             if id == 1231 {
                 continue;
             }
-            return action(m, s, if id == 0 { 1210 } else { id });
+            return if id == 0 { Ok(()) } else { action(m, s, id) };
         }
     })();
     let restore = m.set("pause", &paused);
     result.and(restore)
 }
-fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
+fn view_dialog(m: &Mpv, s: &State, native: bool, initial: bool) -> Result<u32, String> {
     use crate::cinema_dialog::{self, Choice};
     let input = s.input_layout(m);
     let active = match (s.prefs.output, s.prefs.delivery) {
@@ -1991,15 +2140,19 @@ fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
         (Output::Original, _) => "3D Original",
         _ => s.prefs.output.label(),
     };
-    cinema_dialog::show(
+    let selected = cinema_dialog::show(
         m,
         "¿Cómo quieres reproducirlo?",
         &format!(
             "{}: {} · {}: {}",
             crate::i18n::tr("Formato detectado"),
             crate::i18n::tr(layout_label(input)),
-            crate::i18n::tr("Modo actual"),
-            crate::i18n::tr(active)
+            crate::i18n::tr(if initial {
+                "Recomendado"
+            } else {
+                "Modo actual"
+            }),
+            crate::i18n::tr(if initial { "3D Original" } else { active })
         ),
         &[
             Choice {
@@ -2022,7 +2175,7 @@ fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
             Choice {
                 id: 1230,
                 title: "Reproducir en Anaglifo",
-                description: "Gafas de colores",
+                description: s.prefs.glasses.label(),
                 image: 2,
             },
             Choice {
@@ -2040,7 +2193,15 @@ fn view_dialog(m: &Mpv, s: &State, native: bool) -> Result<u32, String> {
         ],
         false,
         native,
-    )
+    )?;
+    Ok(if selected == 1234 {
+        1200 + Glasses::ALL
+            .iter()
+            .position(|v| *v == s.prefs.glasses)
+            .unwrap_or(0) as u32
+    } else {
+        selected
+    })
 }
 fn choose_glasses(m: &Mpv, native: bool) -> Result<u32, String> {
     use crate::cinema_dialog::{self, Choice};
@@ -2100,7 +2261,7 @@ fn choose_view_flow(m: &Mpv, s: &mut State, graphic: bool) -> Result<(), String>
     m.set("pause", "yes")?;
     let result = (|| {
         loop {
-            let id = view_dialog(m, s, graphic)?;
+            let id = view_dialog(m, s, graphic, false)?;
             if id == 1232 {
                 let format = layout_menu(s)?.show(m)?;
                 if format != 0 {
@@ -2624,27 +2785,35 @@ pub fn ask_resume(m: &Mpv, s: &mut State) -> Result<(), String> {
     m.set("pause", "yes")?;
     let seconds = record.seconds as u64;
     let result = (|| {
-        let id = windows::choose(
-            m,
-            "¿Quieres continuar donde lo dejaste?",
-            &format!(
-                "{}\nÚltima posición: {:02}:{:02}:{:02}",
-                std::path::Path::new(&s.source)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-                seconds / 3600,
-                (seconds / 60) % 60,
-                seconds % 60
-            ),
-            &[
-                (
-                    1240,
-                    "Reanudar reproducción\nContinuar desde la posición guardada",
+        let id = if let Some((_, resume)) = s
+            .recent_choice
+            .take()
+            .filter(|(key, _)| Some(key.as_str()) == s.history_key.as_deref())
+        {
+            if resume { 1240 } else { 1241 }
+        } else {
+            windows::choose(
+                m,
+                "¿Quieres continuar donde lo dejaste?",
+                &format!(
+                    "{}\nÚltima posición: {:02}:{:02}:{:02}",
+                    std::path::Path::new(&s.source)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    seconds / 3600,
+                    (seconds / 60) % 60,
+                    seconds % 60
                 ),
-                (1241, "Empezar de nuevo\nReproducir desde el principio"),
-            ],
-        )?;
+                &[
+                    (
+                        1240,
+                        "Reanudar reproducción\nContinuar desde la posición guardada",
+                    ),
+                    (1241, "Empezar de nuevo\nReproducir desde el principio"),
+                ],
+            )?
+        };
         if id == 1240 {
             if record.title >= 0
                 && record.title != s.title
@@ -3629,7 +3798,7 @@ mod calibration_tests {
                 );
                 assert!(set_calibration(&m, &mut s, control, 1400).is_err());
             }
-            let mut plan = serde_json::json!({"sequence":[1318,1358,1312,1352,1310,1350,1068,"@escape"],"delay":0.04,"eye":1,"panel":format!("{layout:?}/{output:?}")});
+            let mut plan = serde_json::json!({"sequence":[1318,1358,1312,1352,1310,1350,1068,[1560,"wheelup"],[1561,"wheeldown"],[1560,"double"],[1561,"double"],"@escape"],"delay":0.04,"eye":1,"panel":format!("{layout:?}/{output:?}")});
             if layout == Layout::Mono {
                 plan["capture"] = root
                     .join("verificacion/1.0.2/panel-brillo.png")
@@ -3642,7 +3811,7 @@ mod calibration_tests {
             calibration_editor(&m, &mut s, 1062).unwrap();
             m.set(
                 "user-data/enigmax-popup-test",
-                &serde_json::json!({"sequence":[1393,1382,1380,"@escape"],"delay":0.04,"eye":1})
+                &serde_json::json!({"sequence":[1393,1382,1380,[1562,"wheelup"],[1562,"double"],"@escape"],"delay":0.04,"eye":1})
                     .to_string(),
             )
             .unwrap();

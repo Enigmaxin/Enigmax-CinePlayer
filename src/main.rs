@@ -968,6 +968,8 @@ fn run() -> Result<(), String> {
         "user-data/enigmax-checkpoint",
         "user-data/enigmax-cursor",
         "audio-device-list",
+        "chapter-list",
+        "current-tracks/sub/codec",
     ]
     .iter()
     .enumerate()
@@ -1285,6 +1287,19 @@ fn run() -> Result<(), String> {
             );
             if probe {
                 return Err(msg);
+            } else if state.disc.native && state.disc.worker && !state.closing {
+                if windows::choose(
+                    &m,
+                    "No se pudo reproducir el archivo",
+                    &msg,
+                    &[
+                        (7405, "Reproducir película directamente"),
+                        (7400, "Cancelar"),
+                    ],
+                )? == 7405
+                {
+                    disc_menu::navigate(&m, &mut state, 7405)?;
+                }
             } else if state.startup_choice {
                 state.cancel_startup(&m)?;
                 let _ = std::fs::write(dir.join("config/startup-error.txt"), &msg);
@@ -1394,6 +1409,12 @@ fn run() -> Result<(), String> {
                 &m.user_data("user-data/enigmax-cursor").unwrap_or_default(),
             )?;
         }
+        if id == 22 && reply.0 == 112 {
+            controls.chapters_changed();
+        }
+        if id == 22 && reply.0 == 113 {
+            controls.tracks_changed();
+        }
         state.restore_tracks(&m)?;
         if (id == 8 || (id == 22 && matches!(reply.0, 107 | 108)))
             && let Err(error) = playback_features::screen_and_tracks(&m, &mut state, id == 8)
@@ -1404,6 +1425,7 @@ fn run() -> Result<(), String> {
             runtime_error(&m, dir, "Perfil de pantalla / pistas", &error);
         }
         if id == 8 || id == 17 || (id == 22 && matches!(reply.0, 100 | 105 | 106)) {
+            controls.tracks_changed();
             state.capture_tracks(&m);
         }
         let subs_changed = if !state.pending_load && (id == 22 || id == 8) {
@@ -1485,6 +1507,9 @@ fn run() -> Result<(), String> {
                                 controls::Input::None => Ok(()),
                                 controls::Input::DiscMenu => disc_menu::quick_menu(&m, &mut state),
                                 controls::Input::Info => ux::summary(&m, &state),
+                                controls::Input::AdjustParallax(delta) => {
+                                    player::wheel_parallax(&m, &mut state, delta)
+                                }
                                 controls::Input::Parallax => player::action(&m, &mut state, 1550),
                                 controls::Input::Swap => player::action(&m, &mut state, 1024),
                                 controls::Input::Audio => choose_track(&m, &mut state, false),

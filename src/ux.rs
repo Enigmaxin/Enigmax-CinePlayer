@@ -433,18 +433,35 @@ fn recent(m: &Mpv, s: &mut State) -> Result<(), String> {
                 .and_then(windows::local_time)
                 .map(|[y, m, d, h, t]| format!("{y}-{m:02}-{d:02} · {h:02}:{t:02}"))
                 .unwrap_or_default();
-            if popup::show_information(
-                m,
-                "Abrir recientes",
-                vec![
-                    disabled(&date),
-                    disabled(item["path"].as_str().unwrap_or_default()),
-                    Entry::action(1, "Localizar archivo…".into()),
-                ],
-            )? == 1
-                && let Some(file) = windows::open_file(crate::owner(m), false)?
-            {
-                player::open_media(m, s, file.to_str().ok_or("Ruta Unicode inválida")?)?;
+            let path = item["path"].as_str().unwrap_or_default();
+            let key = item["identity"].as_str().unwrap_or_default();
+            let mut choices = vec![disabled(&date), disabled(path)];
+            if !key.is_empty() && history.get(key).is_some() {
+                choices.push(Entry::action(2, "Reanudar reproducción".into()));
+                choices.push(Entry::action(3, "Empezar de nuevo".into()));
+            }
+            choices.push(Entry::action(4, "Abrir ubicación".into()));
+            choices.push(Entry::action(1, "Localizar archivo…".into()));
+            match popup::show_information(m, "Abrir recientes", choices)? {
+                1 => {
+                    if let Some(file) = windows::open_file(crate::owner(m), false)? {
+                        player::open_media(m, s, file.to_str().ok_or("Ruta Unicode inválida")?)?;
+                    }
+                }
+                id @ (2 | 3) => player::open_recent(m, s, path, key, id == 2)?,
+                4 if Path::new(path).is_absolute() => {
+                    let dir = Path::new(path).parent().ok_or("Ruta Unicode inválida")?;
+                    let explorer = std::env::var_os("SystemRoot")
+                        .map(std::path::PathBuf::from)
+                        .ok_or("Windows")?
+                        .join("explorer.exe");
+
+                    std::process::Command::new(explorer)
+                        .arg(dir)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                }
+                _ => {}
             }
             return Ok(());
         }
@@ -455,7 +472,7 @@ fn recent(m: &Mpv, s: &mut State) -> Result<(), String> {
         return crate::open(m, s, false);
     }
     if let Some(row) = id.checked_sub(8600).and_then(|i| rows.get(i as usize)) {
-        player::open_media(m, s, row["path"].as_str().unwrap_or_default())?;
+        player::open_recent(m, s, row["path"].as_str().unwrap_or_default(), "", false)?;
     }
     Ok(())
 }
@@ -1077,13 +1094,11 @@ pub(crate) fn metrics(m: &Mpv) -> Vec<Entry> {
         (
             "Vídeo",
             &[
-                ("Vídeo", "video-codec"),
+                ("Vídeo", "video-format"),
                 ("Decodificador", "hwdec-current"),
-                ("Color de entrada", "video-params/gamma"),
                 ("Color de salida", "video-target-params/gamma"),
                 ("FPS", "container-fps"),
                 ("Hz", "display-fps"),
-                ("GPU", "current-vo"),
             ][..],
         ),
         (
@@ -1107,7 +1122,24 @@ pub(crate) fn metrics(m: &Mpv) -> Vec<Entry> {
         if section == "Vídeo"
             && let (Some(w), Some(h)) = (m.get("video-params/w"), m.get("video-params/h"))
         {
-            lines.push(format!("{w} × {h}"))
+            lines.push(format!("{w} × {h}"));
+            let decoded = m.get("video-dec-params").unwrap_or_default();
+            let dv = m
+                .get("current-tracks/video/dolby-vision-profile")
+                .and_then(|v| v.parse::<u32>().ok());
+            let tracks = json!([{"type":"video","selected":true,"dolby-vision-profile":dv}]);
+            let props = std::collections::BTreeMap::from([("video-dec-params".into(), decoded)]);
+            if let Some(color) = cineplayer_core::information::video(&props, &tracks).first()
+                && ["SDR", "HDR", "Dolby Vision"]
+                    .iter()
+                    .any(|prefix| color.starts_with(prefix))
+            {
+                lines.push(format!(
+                    "{} · {}",
+                    crate::i18n::tr("Color de entrada"),
+                    crate::i18n::tr(color)
+                ));
+            }
         }
         if section == "Audio"
             && let Some(v) = audio_output(m)
@@ -1117,9 +1149,21 @@ pub(crate) fn metrics(m: &Mpv) -> Vec<Entry> {
         for &(label, key) in keys {
             if let Some(value) = m
                 .get(key)
-                .filter(|v| !matches!(v.as_str(), "" | "unknown" | "auto" | "no"))
+                .and_then(|v| cineplayer_core::information::known(&v))
+                .map(|v| {
+                    if key == "hwdec-current" && v == "no" {
+                        "CPU".into()
+                    } else {
+                        v
+                    }
+                })
+                .filter(|v| v != "no")
             {
                 let v = if let Ok(x) = value.parse::<f64>() {
+                    if !x.is_finite() || (matches!(key, "display-fps" | "container-fps") && x <= 0.)
+                    {
+                        continue;
+                    }
                     format!("{x:.3}")
                         .trim_end_matches('0')
                         .trim_end_matches('.')
@@ -1127,7 +1171,13 @@ pub(crate) fn metrics(m: &Mpv) -> Vec<Entry> {
                 } else {
                     value
                 };
-                lines.push(format!("{} · {v}", crate::i18n::tr(label)));
+                let alert = matches!(key, "frame-drop-count" | "decoder-frame-drop-count")
+                    && v.parse::<u64>().is_ok_and(|n| n > 0);
+                lines.push(format!(
+                    "{}{} · {v}",
+                    if alert { "! " } else { "" },
+                    crate::i18n::tr(label)
+                ));
             }
         }
         if !lines.is_empty() {

@@ -1680,7 +1680,7 @@ mod live_subtitle_tests {
         m.set("pause", "no").unwrap();
         for mode in ["mono", "sbs", "ou", "framepack", "anaglyph"] {
             m.set("user-data/enigmax-projection", mode).unwrap();
-            let mut plan = json!({"sequence":[7107,7104,7121,1140,1148,7102,7124,1150,7131,"@escape"],"delay":0.04,"eye":1,"panel":mode});
+            let mut plan = json!({"sequence":[7107,7104,7121,1140,1148,7102,7124,1150,7131,[7143,"wheelup"],[7144,"wheeldown"],[7143,"double"],[7144,"double"],"@escape"],"delay":0.04,"eye":1,"panel":mode});
             if mode == "mono" {
                 plan["capture"] = root
                     .join("verificacion/1.0.2/panel-subtitulos.png")

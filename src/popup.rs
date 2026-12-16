@@ -754,18 +754,6 @@ fn show_sized(
             dirty = true;
             continue;
         }
-        if kind == "double"
-            && live.is_some()
-            && pages
-                .last()
-                .is_some_and(|p| p.items.iter().any(|e| e.id == 1552))
-        {
-            finish_activation(&mut pages, 16020, &mut live)?;
-            dirty = true;
-            slider_drag = None;
-            mouse_down = false;
-            continue;
-        }
         if kind == "close" {
             return Ok(0);
         }
@@ -836,38 +824,6 @@ fn show_sized(
             dirty = true;
             continue;
         }
-        if matches!(kind, "wheelup" | "wheeldown")
-            && live.is_some()
-            && let Some(slider) = page
-                .items
-                .iter()
-                .filter_map(|e| e.slider)
-                .find(|s| s.first == 16000)
-        {
-            let i = if kind == "wheelup" {
-                (slider.index + 1).min(slider.steps)
-            } else {
-                slider.index.saturating_sub(1)
-            };
-            finish_activation(&mut pages, slider.first + i, &mut live)?;
-            dirty = true;
-            continue;
-        }
-        if matches!(kind, "wheelup" | "wheeldown") {
-            page.offset = if kind == "wheelup" {
-                page.offset.saturating_sub(1)
-            } else {
-                (page.offset + 1).min(page.items.len().saturating_sub(g.visible))
-            };
-            if page
-                .selected
-                .is_some_and(|n| n < page.offset || n >= page.offset + g.visible)
-            {
-                page.selected = None;
-            }
-            dirty = true;
-            continue;
-        }
         if matches!(kind, "previous" | "next") {
             let reverse = kind == "previous";
             let n = page.items.len();
@@ -890,7 +846,14 @@ fn show_sized(
             dirty = true;
             continue;
         }
-        let Some(body) = args.get(2) else {
+        // A wheel event without pointer coordinates scrolls the list only.
+        let origin;
+        let body = if let Some(value) = args.get(2).filter(|v| !v.is_empty()) {
+            value.as_str()
+        } else if matches!(kind, "wheelup" | "wheeldown") {
+            origin = format!("{w}|{h}|-1|-1");
+            &origin
+        } else {
             continue;
         };
         let values = body
@@ -922,6 +885,44 @@ fn show_sized(
                 page.offset + ((y - g.rect.y as f64 - g.header as f64) / g.row as f64) as usize;
             (index < page.items.len() && index < page.offset + g.visible).then_some(index)
         });
+        if live.is_some()
+            && matches!(kind, "double" | "wheelup" | "wheeldown")
+            && let Some(i) = index
+            && let Some(slider) = page.items[i].slider
+        {
+            let id = match kind {
+                "double" => i
+                    .checked_sub(1)
+                    .and_then(|j| page.items[j].controls)
+                    .and_then(|c| c[2]),
+                "wheelup" => {
+                    (slider.index < slider.steps).then_some(slider.first + slider.index + 1)
+                }
+                _ => slider.index.checked_sub(1).map(|v| slider.first + v),
+            };
+            if let Some(id) = id {
+                finish_activation(&mut pages, id, &mut live)?;
+                dirty = true;
+            }
+            slider_drag = None;
+            mouse_down = false;
+            continue;
+        }
+        if matches!(kind, "wheelup" | "wheeldown") {
+            page.offset = if kind == "wheelup" {
+                page.offset.saturating_sub(1)
+            } else {
+                (page.offset + 1).min(page.items.len().saturating_sub(g.visible))
+            };
+            if page
+                .selected
+                .is_some_and(|n| n < page.offset || n >= page.offset + g.visible)
+            {
+                page.selected = None;
+            }
+            dirty = true;
+            continue;
+        }
         if kind == "down" && index.is_some_and(|i| page.items[i].slider.is_some()) {
             slider_drag = index;
             mouse_down = true;

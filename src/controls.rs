@@ -392,6 +392,7 @@ pub enum Input {
     Subtitles,
     Chapters,
     ChapterStep(i32),
+    AdjustParallax(i32),
     Info,
     Swap,
 }
@@ -411,6 +412,13 @@ pub struct Controls {
     startup_key: String,
     timeline: Option<(u64, i32, u64)>,
     chapters: Vec<f64>,
+    chapter_names: Vec<String>,
+    tracks_dirty: bool,
+    clearance: Option<(i32, i32, i32, Projection)>,
+    languages: [String; 2],
+    swapped: bool,
+    stereo_label: &'static str,
+    convergence: i32,
     marks: Vec<f64>,
     packed: bool,
     remaining: bool,
@@ -419,6 +427,55 @@ pub struct Controls {
     large: bool,
 }
 impl Controls {
+    pub fn chapters_changed(&mut self) {
+        self.timeline = None;
+    }
+    pub fn tracks_changed(&mut self) {
+        self.tracks_dirty = true;
+        self.clearance = None;
+    }
+    fn refresh_languages(&mut self, m: &Mpv) {
+        if !self.tracks_dirty {
+            return;
+        }
+        self.tracks_dirty = false;
+        let mut next = [String::new(), String::new()];
+        if let Some(rows) = m
+            .get("track-list")
+            .and_then(|v| serde_json::from_str::<Vec<serde_json::Value>>(&v).ok())
+        {
+            for row in rows.iter().filter(|v| v["selected"] == true) {
+                let index = match row["type"].as_str() {
+                    Some("audio") => 0,
+                    Some("sub") => 1,
+                    _ => continue,
+                };
+                next[index] = cineplayer_core::track_info::short_language(row);
+            }
+        }
+        if self.languages != next {
+            self.languages = next;
+            self.last.clear();
+        }
+    }
+    fn seek_hint(&self, seconds: f64, duration: f64) -> String {
+        let mut hint = format!(
+            "{}     −{}",
+            time(seconds),
+            time((duration - seconds).max(0.))
+        );
+        if let Some(i) = self
+            .chapters
+            .partition_point(|t| *t <= seconds)
+            .checked_sub(1)
+            && let Some(name) = self.chapter_names.get(i).filter(|n| !n.is_empty())
+        {
+            hint.push_str("   ·   ");
+            hint.push_str(name);
+        }
+        hint
+    }
+
     /// A sparse strip covering both eye cursors uses mpv's highest bitmap ID.
     /// Its height (SBS) or width (OU) is cursor-sized; no video readback.
     pub fn cursor(m: &Mpv, body: &str) -> Result<(), String> {
@@ -717,18 +774,18 @@ impl Controls {
             self.fraction = None;
             self.last.clear();
         }
-        let title = if s.features.status.starts_with("Esperando datos") {
-            format!(
+        let title: std::borrow::Cow<'_, str> = if s.features.status.starts_with("Esperando datos") {
+            std::borrow::Cow::Owned(format!(
                 "{} · {}",
                 s.display_title,
                 crate::i18n::tr("Esperando datos del archivo")
-            )
+            ))
         } else {
-            s.display_title.clone()
+            std::borrow::Cow::Borrowed(&s.display_title)
         };
         if self.title != title {
             m.set("user-data/enigmax-title", &s.display_title)?;
-            self.title = title;
+            self.title = title.into_owned();
             self.last.clear();
         }
         if !self.ready || s.pending_load {
@@ -738,10 +795,11 @@ impl Controls {
         let timeline = (s.generation, s.title, s.ux.mark_revision);
         if !s.source.is_empty() && self.timeline != Some(timeline) {
             self.timeline = Some(timeline);
-            self.chapters = crate::chapter_entries(m)
+            self.tracks_changed();
+            (self.chapters, self.chapter_names) = crate::chapter_entries(m)
                 .into_iter()
-                .map(|(_, t, _)| t)
-                .collect();
+                .map(|(_, t, name)| (t, name))
+                .unzip();
             self.marks = s.ux.markers(&s.source, s.title);
             self.last.clear();
         }
@@ -768,6 +826,27 @@ impl Controls {
                 _ => Projection::Mono,
             }
         };
+        let label = match self.mode {
+            Projection::Anaglyph => s.prefs.glasses.label(),
+            Projection::FramePack => "Frame Packing",
+            Projection::Sbs
+                if s.prefs.delivery == cineplayer_core::stereo::Delivery::Anamorphic =>
+            {
+                "SBS Anamórfico"
+            }
+            Projection::Sbs if s.prefs.delivery == cineplayer_core::stereo::Delivery::FullSbs => {
+                "Full SBS"
+            }
+            Projection::Sbs | Projection::Ou => layout.label(),
+            Projection::Mono => "2D",
+        };
+        let conv = (s.parallax * 1000.).round() as i32;
+        if (self.swapped, self.stereo_label, self.convergence) != (s.prefs.swap, label, conv) {
+            self.swapped = s.prefs.swap;
+            self.stereo_label = label;
+            self.convergence = conv;
+            self.last.clear();
+        }
         self.glasses = s.prefs.glasses;
         let config = format!(
             "{}:{}:{}",
@@ -792,13 +871,12 @@ impl Controls {
             self.fraction = None;
             self.last.clear();
         }
-        if self.rendered {
-            crate::subtitle_clearance::refresh(m)?;
-        }
+
         self.startup_draw(m, s)
     }
     pub fn hide(&mut self, m: &Mpv) -> Result<(), String> {
         self.rendered = false;
+        self.clearance = None;
         crate::subtitle_clearance::controls(m, None)?;
         for id in [61, 62] {
             m.command(&["overlay-remove", &id.to_string()])?;
@@ -816,7 +894,8 @@ impl Controls {
             Button::Chapters | Button::NextChapter | Button::PreviousChapter => {
                 !self.chapters.is_empty()
             }
-            Button::Stereo | Button::Swap | Button::Parallax => self.packed,
+            Button::Parallax => self.packed && self.mode != Projection::Mono,
+            Button::Stereo | Button::Swap => self.packed,
             _ => true,
         });
     }
@@ -825,7 +904,12 @@ impl Controls {
         let mut l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
             .ok_or("Tamaño de controles no válido")?;
         self.adapt(&mut l);
-        crate::subtitle_clearance::controls(m, Some((&l, self.mode)))?;
+        let key = (l.width, l.height, l.panel, self.mode);
+        if self.clearance != Some(key) {
+            crate::subtitle_clearance::controls(m, Some((&l, self.mode)))?;
+            self.clearance = Some(key);
+        }
+        self.refresh_languages(m);
         let hover = l.hit(self.mode, f.x, f.y);
         let progress = self
             .fraction
@@ -883,23 +967,15 @@ impl Controls {
         {
             self.canvas = Some(Canvas::new(l.width, l.panel)?);
         }
-        let c = self.canvas.as_mut().ok_or("No hay lienzo de controles")?;
-        c.clear(&l);
         let hint = if let Some(sec) = preview {
-            format!(
-                "{}     −{}",
-                time(sec as f64),
-                time((f.duration - sec as f64).max(0.0))
-            )
+            self.seek_hint(sec as f64, f.duration)
         } else if self.drag == Some(Button::Seek) {
-            format!(
-                "{}     −{}",
-                time(shown),
-                time((f.duration - shown).max(0.0))
-            )
+            self.seek_hint(shown, f.duration)
         } else {
             String::new()
         };
+        let c = self.canvas.as_mut().ok_or("No hay lienzo de controles")?;
+        c.clear(&l);
         // Hints share the title row so that the transport remains unobstructed.
         let mut caption = if hint.is_empty() {
             std::borrow::Cow::Borrowed(self.title.as_str())
@@ -1103,7 +1179,17 @@ impl Controls {
                     },
                 ),
                 Button::DiscMenu => texts.push((r.x + r.w / 8, cy - l.panel / 10, "BD".into())),
-                Button::Stereo => texts.push((r.x + r.w / 5, cy - l.panel / 10, "3D".into())),
+                Button::Stereo => c.centered(
+                    *r,
+                    match self.mode {
+                        Projection::Mono => "2D",
+                        Projection::Sbs if self.stereo_label == "SBS Anamórfico" => "SBS↕",
+                        Projection::Sbs => "SBS",
+                        Projection::Ou => "OU",
+                        Projection::FramePack => "FP",
+                        Projection::Anaglyph => "3D",
+                    },
+                ),
                 Button::Parallax => {
                     for dx in [r.w / 4, 3 * r.w / 4] {
                         c.rect(
@@ -1137,10 +1223,24 @@ impl Controls {
                     );
                 }
                 Button::Info => texts.push((r.x + r.w / 4, cy - l.panel / 10, "ⓘ".into())),
-                Button::Swap => texts.push((r.x + r.w / 5, cy - l.panel / 10, "⇄".into())),
+                Button::Swap => {
+                    if self.swapped {
+                        c.rounded(*r, 6, [126, 99, 16, 255]);
+                    }
+                    c.centered(*r, if self.swapped { "R/L" } else { "⇄" });
+                }
                 Button::Audio | Button::Subtitles => {
                     let audio = *button == Button::Audio;
-                    let icon = r.w >= l.size * 3 || r.w < l.size * 2;
+                    let code = &self.languages[usize::from(!audio)];
+                    let icon = r.w >= l.size * 3 || r.w < l.size * 2 || !code.is_empty();
+                    let base = crate::i18n::tr(if audio { "Audio" } else { "Subs" });
+                    let label = if code.is_empty() {
+                        base.into_owned()
+                    } else if icon {
+                        code.clone()
+                    } else {
+                        format!("{base} {code}")
+                    };
                     if icon {
                         let cx = r.x + l.size / 2;
                         let d = (r.h / 4).max(4);
@@ -1193,7 +1293,7 @@ impl Controls {
                                 w: r.w - dx,
                                 ..*r
                             },
-                            &crate::i18n::tr(if audio { "Audio" } else { "Subs" }),
+                            &label,
                         );
                     }
                 }
@@ -1297,6 +1397,27 @@ impl Controls {
                 Button::NextChapter => "Capítulo siguiente",
                 _ => "Ir a un capítulo",
             });
+        }
+        match hover {
+            Some(Button::Mute | Button::Volume) => {
+                caption = format!("{} · {:.0} %", crate::i18n::tr("Volumen"), volume * 100.).into()
+            }
+            Some(Button::Stereo) => caption = crate::i18n::tr(self.stereo_label),
+            Some(Button::Parallax) => {
+                caption = format!(
+                    "{} · {:+.1} %",
+                    crate::i18n::tr("Paralaje"),
+                    self.convergence as f32 / 10.
+                )
+                .into()
+            }
+            Some(Button::Audio | Button::Subtitles) => {
+                let code = &self.languages[usize::from(hover == Some(Button::Subtitles))];
+                if !code.is_empty() {
+                    caption = format!("{caption} · {code}").into();
+                }
+            }
+            _ => {}
         }
         if f.volume_feedback != 0 {
             let label = match f.volume_feedback {
@@ -1445,6 +1566,13 @@ impl Controls {
                     },
                     _ => {}
                 }
+            }
+            "wheelup" | "wheeldown" if l.hit(self.mode, f.x, f.y) == Some(Button::Parallax) => {
+                return Ok(Input::AdjustParallax(if kind == "wheelup" {
+                    1
+                } else {
+                    -1
+                }));
             }
             "wheelup" => m.command_async(&["add", "volume", "5"], 2)?,
             "wheeldown" => m.command_async(&["add", "volume", "-5"], 2)?,
@@ -1596,13 +1724,24 @@ mod tests {
             };
             let planes = control_layout::project(&pixels, &l, mode, Glasses::RedCyan);
             for plane in planes {
-                for button in [Button::Info, Button::Swap] {
+                for button in [Button::Info, Button::Swap, Button::Parallax] {
                     let r = l.regions.iter().find(|(b, _)| *b == button).unwrap().1;
                     let x = plane.x as f64
                         + (r.x as f64 + r.w as f64 / 2.0) * plane.width as f64 / l.width as f64;
                     let y = plane.y as f64
                         + (r.y as f64 + r.h as f64 / 2.0) * plane.height as f64 / l.panel as f64;
                     let body = format!("1920|1080|{x}|{y}|0|30|50|1|0");
+                    if button == Button::Parallax {
+                        assert!(matches!(
+                            c.input(&m, "wheelup", &body).unwrap(),
+                            Input::AdjustParallax(1)
+                        ));
+                        assert!(matches!(
+                            c.input(&m, "wheeldown", &body).unwrap(),
+                            Input::AdjustParallax(-1)
+                        ));
+                        continue;
+                    }
                     c.input(&m, "down", &body).unwrap();
                     let result = c.input(&m, "up", &body).unwrap();
                     assert!(
@@ -1858,4 +1997,16 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn chapter_hint_tracks_exact_boundaries_without_future_titles() {
+    let c = Controls {
+        chapters: vec![10., 40.],
+        chapter_names: vec!["Intro".into(), "Final".into()],
+        ..Default::default()
+    };
+    assert!(!c.seek_hint(9., 100.).contains("Intro"));
+    assert!(c.seek_hint(39.9, 100.).ends_with("Intro"));
+    assert!(c.seek_hint(40., 100.).ends_with("Final"));
 }

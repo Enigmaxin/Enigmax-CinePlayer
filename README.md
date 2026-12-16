@@ -1,6 +1,12 @@
-# Enigmax CinePlayer 1.2.1 — Windows 11 x64
+# Enigmax CinePlayer 1.2.2 — Windows 11 x64
 
-## Guía rápida de la versión 1.2.1
+## Guía rápida de la versión 1.2.2
+
+- Pasa el puntero por la línea temporal para ver el capítulo. La rueda sobre Paralaje cambia la convergencia en pasos de 0,1 puntos porcentuales en salidas compatibles.
+- En los deslizadores usa la rueda para ajustar y doble clic sobre la barra para restablecer solo ese valor.
+- En el selector 3D pulsa el nombre de las gafas para usarlas directamente o la tarjeta de anaglifo para elegir otras.
+- En Recientes abre «…» para localizar el archivo, abrir su carpeta o elegir cómo iniciar un vídeo con posición guardada.
+
 
 Extrae el ZIP completo en una carpeta con permiso de escritura. Abre EnigmaxCinePlayer.exe. El idioma inicial es inglés. En Settings → Language puedes elegir Español. La carpeta config conserva las preferencias y el historial.
 
@@ -27,7 +33,7 @@ Extrae el ZIP completo en una carpeta con permiso de escritura. Abre EnigmaxCine
 - En Configuración → Presentación de controles, TV / VR amplía los botones y el cursor estéreo, deja margen en pantallas amplias y prolonga la visibilidad a cuatro segundos. Estándar restaura tamaño normal, cursor estéreo y ocultación tras 0,45 s. También puedes combinar tamaño y visibilidad. Elegir un tiempo desactiva la visibilidad permanente. Para cambiar atajos, abre Ayuda (F1) → Controles y mando.
 - Información de reproducción presenta las métricas disponibles mientras está abierto. Copiar diagnóstico excluye el nombre y la ruta de la película. Detalles técnicos muestra la información de las pistas.
 
-Consulta VERIFICACION_1.2.1.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
+Consulta VERIFICACION_1.2.2.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
 
 ## Acceso rápido al menú del disco
 
@@ -75,17 +81,17 @@ esa validación para futuras actualizaciones. No copies únicamente el EXE.
 ### Cómo actualizar desde 1.0.7 o anteriores
 
 1. Cierra CinePlayer.
-2. Descarga el **ZIP portátil completo** de 1.2.1 desde la release oficial.
+2. Descarga el **ZIP portátil completo** de 1.2.2 desde la release oficial.
 3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
    los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
-4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.2.1**.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.2.2**.
 
 El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
 extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
 Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
 paquete ampliado para las siguientes versiones.
 
-Los resultados actuales se documentan en VERIFICACION_1.2.1.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
+Los resultados actuales se documentan en VERIFICACION_1.2.2.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
 
 ## HDR, sonido y subtítulos
 

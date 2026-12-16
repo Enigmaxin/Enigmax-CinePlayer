@@ -12,6 +12,8 @@ local function on_state(_,value)
     last=value
     local plan=cfg.plan or {}
     local wanted=cfg.sequence and cfg.sequence[cfg.step or 1] or plan[state.depth]
+    local gesture
+    if type(wanted)=='table' then gesture=wanted[2];wanted=wanted[1] end
     if not wanted and not cfg.close_button then return end
     mp.add_timeout(cfg.delay or 0.08,function()
         if not cfg or last~=value then return end
@@ -102,6 +104,7 @@ local function on_state(_,value)
         local done=cfg.close_button or (cfg.sequence and (cfg.step or 1)>=#cfg.sequence) or (not cfg.sequence and state.depth>=#plan)
         if cfg.sequence and not done then cfg.step=(cfg.step or 1)+1 end
         if done then cfg=nil end
+        if gesture then mp.commandv('script-message-to',state.client,'popup-input',gesture,body);return end
         mp.commandv('script-message-to',state.client,'popup-input','down',body)
         mp.commandv('script-message-to',state.client,'popup-input','up',body)
     end)

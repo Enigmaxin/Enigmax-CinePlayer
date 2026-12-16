@@ -46,6 +46,44 @@ pub fn language(code: &str) -> String {
     };
     name.into()
 }
+pub fn short_language(row: &Value) -> String {
+    let raw = [
+        &row["lang"],
+        &row["language"],
+        &row["metadata"]["language"],
+        &row["tags"]["language"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|s| !s.trim().is_empty())
+    .unwrap_or("");
+    let code = raw
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match code.as_str() {
+        "spa" | "esp" => "ES",
+        "eng" => "EN",
+        "fre" | "fra" => "FR",
+        "ger" | "deu" => "DE",
+        "por" => "PT",
+        "ita" => "IT",
+        "jpn" => "JA",
+        "eus" | "baq" => "EU",
+        "cat" => "CA",
+        "glg" => "GL",
+        "chi" | "zho" => "ZH",
+        "kor" => "KO",
+        "rus" => "RU",
+        "und" => "",
+        x if (2..=3).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            return x.to_ascii_uppercase();
+        }
+        _ => "",
+    }
+    .to_string()
+}
 pub fn label(row: &Value, track: &str) -> String {
     label_with(row, track, str::to_owned)
 }
@@ -61,7 +99,10 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
     }
     let title = field(row, "title");
     let language = translate(&language(&lang));
-    let heading = if title.is_empty() {
+    let heading = if title.is_empty()
+        || title.eq_ignore_ascii_case(&language)
+        || title.eq_ignore_ascii_case(&lang)
+    {
         format!("{language} · {} {track}", translate("Pista"))
     } else {
         format!("{language} · {title}")
@@ -80,6 +121,7 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
         "ac3" => "Dolby Digital (AC-3)".into(),
         "eac3" => "Dolby Digital Plus (E-AC-3)".into(),
         "truehd" => "Dolby TrueHD".into(),
+        "dts" if profile.to_ascii_uppercase().starts_with("DTS") => profile,
         "dts" if !profile.is_empty() => format!("DTS · {profile}"),
         "" => {
             let description = field(row, "codec-desc");
@@ -119,6 +161,7 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
     .into_iter()
     .filter(|(k, _)| row[*k] == true)
     .map(|(_, label)| translate(label))
+    .filter(|flag| !title.to_lowercase().contains(&flag.to_lowercase()))
     .collect::<Vec<_>>();
     format!(
         "{heading}\n{codec}{channels}{}",
@@ -133,12 +176,20 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
 mod tests {
     use super::*;
     #[test]
+    fn short_codes_and_duplicate_metadata() {
+        let v = serde_json::json!({"lang":"spa","title":"Español","codec":"ass","forced":true});
+        assert_eq!(short_language(&v), "ES");
+        assert_eq!(label(&v, "2"), "Español · Pista 2\nASS · Forzados");
+        assert_eq!(
+            short_language(&serde_json::json!({"tags":{"language":"en-US"}})),
+            "EN"
+        );
+        assert_eq!(short_language(&serde_json::json!({"lang":"und"})), "");
+    }
+    #[test]
     fn language_codec_and_channels_come_from_each_track() {
         let a = serde_json::json!({"type":"audio","lang":"spa","title":"Doblaje","codec":"dts","codec-profile":"DTS-HD MA","demux-channel-count":6});
-        assert_eq!(
-            label(&a, "2"),
-            "Español · Doblaje\nDTS · DTS-HD MA · 6 canales"
-        );
+        assert_eq!(label(&a, "2"), "Español · Doblaje\nDTS-HD MA · 6 canales");
         let sub = serde_json::json!({"type":"sub","lang":"eng","codec":"hdmv_pgs_subtitle"});
         assert_eq!(label(&sub, "1"), "Inglés · Pista 1\nPGS");
     }
