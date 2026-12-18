@@ -470,10 +470,25 @@ pub fn cpu_output(g: Glasses, a: Algorithm) -> &'static str {
 pub const PARALLAX_PARAMETER: &str =
     "//!PARAM cine_parallax\n//!TYPE float\n//!MINIMUM -0.02\n//!MAXIMUM 0.02\n0.0\n";
 pub fn dynamic_shader(source: String, gpu_next: bool) -> String {
+    let mut params = PARALLAX_PARAMETER.to_owned();
+    if source.contains("cine_zoom_x") {
+        for axis in ["x", "y"] {
+            writeln!(
+                params,
+                "//!PARAM cine_pan_{axis}\n//!TYPE float\n//!MINIMUM -0.5\n//!MAXIMUM 0.5\n0.0"
+            )
+            .unwrap();
+            writeln!(
+                params,
+                "//!PARAM cine_zoom_{axis}\n//!TYPE float\n//!MINIMUM 1.0\n//!MAXIMUM 16.0\n1.0"
+            )
+            .unwrap();
+        }
+    }
     let header = if gpu_next {
-        PARALLAX_PARAMETER.replace("TYPE float", "TYPE DYNAMIC float")
+        params.replace("TYPE float", "TYPE DYNAMIC float")
     } else {
-        PARALLAX_PARAMETER.to_owned()
+        params
     };
     header + &source
 }
@@ -669,8 +684,22 @@ pub enum Delivery {
 }
 /// Repack both eyes on the GPU, after ASS fusion when required. No CPU readback.
 pub fn packed_shader(layout: Layout, delivery: Delivery, swap: bool, aspect: f64) -> String {
+    packed_shader_with_zoom(layout, delivery, swap, aspect, false)
+}
+pub fn packed_shader_with_zoom(
+    layout: Layout,
+    delivery: Delivery,
+    swap: bool,
+    aspect: f64,
+    zoom: bool,
+) -> String {
+    let scale = if zoom {
+        "uv=(uv-0.5)/vec2(cine_zoom_x,cine_zoom_y)+0.5-vec2(cine_pan_x,cine_pan_y);"
+    } else {
+        ""
+    };
     if delivery == Delivery::FramePack {
-        return framepack_shader(layout, swap, aspect);
+        return framepack_shader(layout, swap, aspect, scale);
     }
     let forced = delivery != Delivery::Native;
     let (width, height) = match delivery {
@@ -702,11 +731,11 @@ pub fn packed_shader(layout: Layout, delivery: Delivery, swap: bool, aspect: f64
         "vec2(1.0, 0.5)"
     };
     format!(
-        "//!DESC Enigmax packed stereo output\n//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH {width}\n//!HEIGHT {height}\nvec4 hook() {{ vec2 uv = HOOKED_pos; float eye = step(0.5, uv.{axis}); uv.{axis} = uv.{axis} * 2.0 - eye; float slot=eye; eye = {eye}; uv.x+=(slot<0.5?-0.5:0.5)*cine_parallax; uv=(uv-0.5)/vec2({fit_w:.12},{fit_h:.12})+0.5; if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return vec4(0.0,0.0,0.0,1.0); vec2 lo = {bounds}; return HOOKED_tex(clamp({input}, lo + HOOKED_pt * 0.5, lo + {span} - HOOKED_pt * 0.5)); }}\n"
+        "//!DESC Enigmax packed stereo output\n//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH {width}\n//!HEIGHT {height}\nvec4 hook() {{ vec2 uv = HOOKED_pos; float eye = step(0.5, uv.{axis}); uv.{axis} = uv.{axis} * 2.0 - eye; float slot=eye; eye = {eye}; {scale}uv.x+=(slot<0.5?-0.5:0.5)*cine_parallax; uv=(uv-0.5)/vec2({fit_w:.12},{fit_h:.12})+0.5; if(any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) return vec4(0.0,0.0,0.0,1.0); vec2 lo = {bounds}; return HOOKED_tex(clamp({input}, lo + HOOKED_pt * 0.5, lo + {span} - HOOKED_pt * 0.5)); }}\n"
     )
 }
 /// 1080p frame-packing canvas only: never changes HDMI timing or signaling.
-fn framepack_shader(layout: Layout, swap: bool, aspect: f64) -> String {
+fn framepack_shader(layout: Layout, swap: bool, aspect: f64, scale: &str) -> String {
     let (fit_w, fit_h) = packed_fit(aspect);
     let eye = if swap { "1.0-eye" } else { "eye" };
     let (input, bounds, span) = if layout.horizontal() {
@@ -723,7 +752,7 @@ fn framepack_shader(layout: Layout, swap: bool, aspect: f64) -> String {
         )
     };
     format!(
-        "//!DESC Enigmax Frame Packing 1920x2205\n//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH 1920\n//!HEIGHT 2205\nvec4 hook(){{float y=HOOKED_pos.y*2205.0;if(y>=1080.0&&y<1125.0)return vec4(0.0,0.0,0.0,1.0);float eye=step(1125.0,y);vec2 uv=vec2(HOOKED_pos.x,(y-eye*1125.0)/1080.0);float slot=eye;eye={eye};uv.x+=(slot<0.5?-0.5:0.5)*cine_parallax;uv=(uv-0.5)/vec2({fit_w:.12},{fit_h:.12})+0.5;if(any(lessThan(uv,vec2(0.0)))||any(greaterThan(uv,vec2(1.0))))return vec4(0.0,0.0,0.0,1.0);vec2 lo={bounds};return HOOKED_tex(clamp({input},lo+HOOKED_pt*0.5,lo+{span}-HOOKED_pt*0.5));}}\n"
+        "//!DESC Enigmax Frame Packing 1920x2205\n//!HOOK MAIN\n//!BIND HOOKED\n//!WIDTH 1920\n//!HEIGHT 2205\nvec4 hook(){{float y=HOOKED_pos.y*2205.0;if(y>=1080.0&&y<1125.0)return vec4(0.0,0.0,0.0,1.0);float eye=step(1125.0,y);vec2 uv=vec2(HOOKED_pos.x,(y-eye*1125.0)/1080.0);float slot=eye;eye={eye};{scale}uv.x+=(slot<0.5?-0.5:0.5)*cine_parallax;uv=(uv-0.5)/vec2({fit_w:.12},{fit_h:.12})+0.5;if(any(lessThan(uv,vec2(0.0)))||any(greaterThan(uv,vec2(1.0))))return vec4(0.0,0.0,0.0,1.0);vec2 lo={bounds};return HOOKED_tex(clamp({input},lo+HOOKED_pt*0.5,lo+{span}-HOOKED_pt*0.5));}}\n"
     )
 }
 /// Fit the reconstructed eye in a logical 16:9 canvas before anamorphic stretching.

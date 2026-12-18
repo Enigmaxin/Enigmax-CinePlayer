@@ -1,5 +1,5 @@
 //! A single bounded structural probe worker. Never decodes pixels or blocks UI.
-use crate::windows::Library;
+use crate::mvc::MvcLibrary;
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     path::Path,
@@ -42,7 +42,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("cine-structural-probe".into())
             .spawn(move || {
-                let Ok(library) = Library::load(&lib) else {
+                let Ok(library) = MvcLibrary::load(&lib) else {
                     return;
                 };
                 let Ok(symbol) = library.symbol(c"ec_probe_mvc") else {

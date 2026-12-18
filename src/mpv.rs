@@ -44,10 +44,8 @@ union NodeValue {
     string: *mut c_char,
     list: *mut NodeList,
     number: i64,
-    #[cfg(test)]
     bytes: *mut ByteArray,
 }
-#[cfg(test)]
 #[repr(C)]
 struct ByteArray {
     data: *mut u8,
@@ -137,6 +135,21 @@ impl Mpv {
     }
     #[cfg(test)]
     pub fn screenshot_pixels_kind(&self, kind: &str) -> Result<(usize, usize, Vec<u8>), String> {
+        self.with_frame(kind, |w, h, stride, raw| {
+            (
+                w,
+                h,
+                raw.chunks_exact(stride)
+                    .flat_map(|row| row[..w * 4].iter().copied())
+                    .collect(),
+            )
+        })
+    }
+    pub fn with_frame<T>(
+        &self,
+        kind: &str,
+        read: impl FnOnce(usize, usize, usize, &[u8]) -> T,
+    ) -> Result<T, String> {
         let kind = c(kind)?;
         type Execute = unsafe extern "C" fn(Handle, *const *const c_char, *mut Node) -> c_int;
         type Release = unsafe extern "C" fn(*mut Node);
@@ -196,11 +209,7 @@ impl Mpv {
                 return Err("Tamaño de captura inválido".into());
             }
             let raw = unsafe { std::slice::from_raw_parts(data.data, data.size) };
-            let pixels = raw
-                .chunks_exact(stride as usize)
-                .flat_map(|row| row[..w as usize * 4].iter().copied())
-                .collect();
-            Ok((w as usize, h as usize, pixels))
+            Ok(read(w as usize, h as usize, stride as usize, raw))
         })();
         unsafe { release(&mut output) };
         result

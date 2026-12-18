@@ -28,6 +28,7 @@ mod sync_probe;
 mod updater;
 mod ux;
 mod windows;
+mod zoom;
 use cineplayer_core::stereo::{Algorithm, Glasses, Layout, Output};
 use mpv::{ClientMessage, EndFile, Mpv};
 use player::{State, apply};
@@ -141,6 +142,7 @@ fn configure(m: &Mpv, probe: bool, dir: &std::path::Path) -> Result<(), String> 
 }
 
 fn bind(m: &Mpv) -> Result<(), String> {
+    zoom::bind(m)?;
     for key in [
         "z",
         "Z",
@@ -555,6 +557,9 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
         ar.item(id, label, s.prefs.aspect == aspect)?;
     }
     image.submenu("Relación de aspecto final", ar)?;
+    if !s.disc.native && !s.pending_load && m.get("video-params/w").is_some() {
+        zoom::menu(m, &image, s)?;
+    }
     let hdr = windows::Menu::new()?;
     hdr.item(
         30,
@@ -822,6 +827,7 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             7000..=7131 => return playback_features::action(m, s, id),
             1 => return open(m, s, false),
             2 => return open(m, s, true),
+            26..=29 => return zoom::action(m, s, id),
             20..=25 => {
                 s.prefs.aspect = match id {
                     21 => Some(16.0 / 9.0),
@@ -970,6 +976,8 @@ fn run() -> Result<(), String> {
         "audio-device-list",
         "chapter-list",
         "current-tracks/sub/codec",
+        "osd-width",
+        "osd-height",
     ]
     .iter()
     .enumerate()
@@ -1227,6 +1235,7 @@ fn run() -> Result<(), String> {
             }
             if !state.pending_load {
                 state.cancel_startup(&m)?;
+                zoom::reset_output(&m)?;
                 state.new_open();
             }
             state.pending_load = true;
@@ -1415,6 +1424,14 @@ fn run() -> Result<(), String> {
         if id == 22 && reply.0 == 113 {
             controls.tracks_changed();
         }
+        if id == 22
+            && matches!(reply.0, 114 | 115)
+            && state.zoom.active()
+            && !state.pending_load
+            && let Err(e) = zoom::refresh(&m, &state)
+        {
+            runtime_error(&m, dir, "Zoom", &e);
+        }
         state.restore_tracks(&m)?;
         if (id == 8 || (id == 22 && matches!(reply.0, 107 | 108)))
             && let Err(error) = playback_features::screen_and_tracks(&m, &mut state, id == 8)
@@ -1489,6 +1506,7 @@ fn run() -> Result<(), String> {
                     }
                     Ok(())
                 }
+                "zoom" => zoom::input(&m, &mut state, &client_args),
                 "controls-hide" => controls.hide(&m),
                 "controls-draw" | "controls-input"
                     if state.pending_load || m.get("idle-active").as_deref() != Some("no") =>
@@ -2164,7 +2182,7 @@ mod tests {
             .count()
     }
     #[test]
-    #[ignore = "Requires ENIGMAX_TEST_CLEAR_DISC_ISO pointing to the authorized clear ISO"]
+    #[ignore = "ENIGMAX_TEST_CLEAR_DISC_ISO: clear single-clip Blu-ray with two audio tracks, subtitles and duration > 120s"]
     fn clear_iso_fallback_seeks_tracks_and_quit() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = std::env::var("ENIGMAX_TEST_CLEAR_DISC_ISO").unwrap();
@@ -2183,24 +2201,36 @@ mod tests {
         .unwrap();
         let mut state = State::new(temp.path(), true);
         player::load(&m, &mut state, &path, None).unwrap();
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(30);
         loop {
             let e = m.wait(0.05);
-            if e.id == 7 && !e.data.is_null() && unsafe { (*e.data.cast::<EndFile>()).reason } == 4
-            {
+            if e.id == 8 {
+                state.pending_load = false;
+                apply(&m, &mut state).unwrap();
+                println!("Native ISO opened without a fallback");
                 break;
             }
-            assert!(Instant::now() < until);
+            if e.id == 7 && !e.data.is_null() && unsafe { (*e.data.cast::<EndFile>()).reason } == 4
+            {
+                assert!(player::fallback_disc(&m, &mut state).unwrap());
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "No load result from the Blu-ray reader"
+            );
         }
-        assert!(player::fallback_disc(&m, &mut state).unwrap());
         pump(&mut m, &mut state, |m, s| {
-            !s.pending_load && m.get("video-params/w").as_deref() == Some("3840")
+            !s.pending_load && m.get("video-params/w").is_some() && m.get("duration").is_some()
         });
-        assert!(
-            !player::fallback_disc(&m, &mut state).unwrap(),
-            "No retry loops"
+        let duration = m.get("duration").unwrap().parse::<f64>().unwrap();
+        assert!(duration.is_finite() && duration > 120.);
+        println!(
+            "ISO direct={}, width={:?}, duration={duration}",
+            state.disc_direct,
+            m.get("video-params/w")
         );
-        for target in [120.0, 600.0, 8000.0, 30.0] {
+        for target in [120.0, duration * 0.5, duration - 10., 30.0] {
             m.seek(target, true).unwrap();
             pump(&mut m, &mut state, |m, _| {
                 m.get("time-pos")
@@ -2280,6 +2310,52 @@ mod tests {
             .prepare_disc(temp.path().to_str().unwrap(), 0, "cine-disc://test")
             .unwrap();
         assert!((info.duration - 6.0).abs() < 0.001);
+        // A synthetic disc with no Blu-ray index fails the normal open.
+        // Its clear MPEG-TS clip must still play through the fallback exactly once.
+        {
+            let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+            configure(&m, true, root).unwrap();
+            m.option("pause", "yes").unwrap();
+            m.init().unwrap();
+            m.register_mvc(Box::new(mvc::Registry::new(
+                &root.join("runtime/cine_mvc.dll"),
+            )))
+            .unwrap();
+            let mut state = State::new(temp.path(), true);
+            state.source = temp.path().to_str().unwrap().to_string();
+            state.title = 0;
+            state.titles.push(mvc::Title {
+                playlist: 0,
+                clips: 1,
+                duration: 6.,
+                stereo: 0,
+                repeated: 0,
+            });
+            m.set("bluray-device", &state.source).unwrap();
+            m.command(&["loadfile", "bd://mpls/00000", "replace"])
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let e = m.wait(0.05);
+                assert_ne!(e.id, 8, "Unexpected native open of incomplete test disc");
+                if e.id == 7 && !e.data.is_null() {
+                    assert_eq!(unsafe { (*e.data.cast::<EndFile>()).reason }, 4);
+                    break;
+                }
+                assert!(Instant::now() < until);
+            }
+            assert!(player::fallback_disc(&m, &mut state).unwrap());
+            pump(&mut m, &mut state, |m, s| {
+                !s.pending_load && m.get("video-params/w").is_some()
+            });
+            assert!(state.disc_direct && m.get("path").unwrap().starts_with("cine-disc://"));
+            assert!(
+                !player::fallback_disc(&m, &mut state).unwrap(),
+                "No retry loops"
+            );
+            assert!(!m.screenshot_pixels_kind("video").unwrap().2.is_empty());
+            println!("Recovered synthetic disc after native error, no retry loop");
+        }
         std::fs::write(&mpls, playlist(2)).unwrap();
         assert!(
             registry

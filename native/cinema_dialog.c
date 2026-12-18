@@ -19,7 +19,7 @@ typedef struct {
     const wchar_t *heading, *subtitle;
     const wchar_t *const *labels;
     const CineChoice *choices;
-    int count, result, width, height, glasses, hover;
+    int count, result, width, height, glasses, hover, portrait, compact_header;
     float scale;
     HFONT heading_font, title_font, body_font, brand_font;
     HBITMAP background;
@@ -147,33 +147,46 @@ static void background(CineDialog *d) {
     SelectObject(mem,old); DeleteDC(mem); ReleaseDC(d->window,dc);
 }
 static void layout(CineDialog *d) {
-    RECT r; GetClientRect(d->window,&r); d->width=max(1,r.right); d->height=max(1,r.bottom);
+    RECT r; GetClientRect(d->window,&r);
+    if(r.right<=0 || r.bottom<=0 || (d->width==r.right && d->height==r.bottom))return;
+    d->width=r.right; d->height=r.bottom;
+    d->portrait=d->height>d->width && d->height>=440;
+    d->compact_header=d->width<520 || d->height<315;
     d->scale=min(d->width/1200.0f,d->height/730.0f);
+    if(d->portrait)d->scale=min(d->width/680.0f,d->height/1020.0f);
     free_fonts(d); d->heading_font=font(max(18,px(d,34)),600);
     d->title_font=font(max(10,px(d,21)),600); d->body_font=font(max(9,px(d,16)),400);
     d->brand_font=font(max(11,px(d,16)),500);
     int margin=px(d,24),gap=px(d,16),top=px(d,152),cw=(d->width-2*margin-2*gap)/3;
     if(!d->glasses)top=max(46,px(d,111));
+    else if(d->compact_header)top=46;
+    // The cards end above the actual top of both footer controls.
+    int footer=d->glasses?margin:max(30,px(d,43))+gap;
+    int rows=d->portrait?5:2;
+    int row_height=(d->height-top-footer-(rows-1)*gap)/rows;
     int content=d->height-top-margin-gap;
     int upper=content*60/100,lower=content-upper,bottom=top+upper+gap;
     for(int i=0;i<d->count;i++) {
         int x,y,w,h;
-        if(!d->glasses) {
-            int available=d->height-top-max(28,px(d,55))-gap;
-            h=available/2;w=cw;
+        if(d->portrait) {
+            x=margin;y=top+i*(row_height+gap);w=d->width-2*margin;h=row_height;
+        } else if(!d->glasses) {
+            // The first row contains the extra quick action for anaglyph.
+            int extra=min(8,max(0,60-row_height));
+            h=row_height+(i<3?extra:-extra);w=cw;
             x=i<3?margin+i*(cw+gap):(d->width-2*cw-gap)/2+(i-3)*(cw+gap);
-            y=i<3?top:top+h+gap;
+            y=i<3?top:top+row_height+extra+gap;
         } else if(i<3) { x=margin+i*(cw+gap); y=top; w=cw; h=upper; }
         else { w=(d->width-2*margin-gap)/2; x=margin+(i-3)*(w+gap); y=bottom; h=lower; }
         if(i==2 && d->quick) {
-            int strip=min(h/3,max(18,px(d,30)));
+            int strip=min(h/3,max(h<60?15:18,px(d,30)));
             SetWindowPos(d->quick,NULL,x,y+h-strip,w,strip,SWP_NOZORDER|SWP_NOACTIVATE);
             h-=strip;
         }
         SetWindowPos(d->buttons[i],NULL,x,y,max(1,w),max(1,h),SWP_NOZORDER|SWP_NOACTIVATE);
     }
-    SetWindowPos(d->close,NULL,d->width-px(d,76),px(d,10),px(d,56),px(d,44),SWP_NOZORDER|SWP_NOACTIVATE);
-    if(d->back)SetWindowPos(d->back,NULL,margin,px(d,63),max(58,px(d,104)),max(18,px(d,42)),SWP_NOZORDER|SWP_NOACTIVATE);
+    SetWindowPos(d->close,NULL,d->width-max(30,px(d,76)),px(d,10),max(24,px(d,56)),max(19,px(d,44)),SWP_NOZORDER|SWP_NOACTIVATE);
+    if(d->back)SetWindowPos(d->back,NULL,margin,d->compact_header?3:px(d,63),max(58,px(d,104)),max(18,px(d,42)),SWP_NOZORDER|SWP_NOACTIVATE);
     if(d->options) {
         int width=min(d->width-2*margin,max(132,px(d,256)));
         SetWindowPos(d->options,NULL,d->width-margin-width,d->height-max(30,px(d,43)),
@@ -217,8 +230,23 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
     tint(dc,r,RGB(12,28,49),196);
     int pad=px(d,12);
     const CineChoice *c=&d->choices[index];
-    if(!d->glasses) {
-        int caption=min(h/2,max(24,px(d,56)));
+    if(d->portrait) {
+        int split=min(w/2,h*2);
+        RECT photo={2,2,split,h-2};
+        image(d,dc,photo,d->glasses?1:c->image);
+        if(d->glasses){
+            tint(dc,photo,RGB(10,15,20),112);
+            icon(d,dc,(split-px(d,78))/2,(h-px(d,48))/2,2,index);
+        }
+        int note=(!d->glasses && index==4)?max(12,px(d,24)):0;
+        RECT title={split+pad,2,w-pad,h-note};
+        text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_SINGLELINE|DT_VCENTER);
+        if(note){
+            RECT desc={split+pad,(h+px(d,24))/2,w-pad,h-2};
+            text(dc,d->body_font,desc,c->description,RGB(188,213,230),DT_CENTER|DT_SINGLELINE);
+        }
+    } else if(!d->glasses) {
+        int caption=w<155?min(h-3,24):min(h/2,max(24,px(d,56)));
         RECT photo={2,2,w-2,h-caption};
         image(d,dc,photo,c->image);
         int iw=px(d,45),ih=px(d,28),tx=pad;
@@ -228,7 +256,11 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
         }
         int note=index==4?max(10,px(d,18)):0;
         RECT title={tx,h-caption,w-pad,h-note};
-        text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        if(w<155 && !note){
+            // Preserve full action names on the smallest two-line cards.
+            title.left=2;title.right=w-2;
+            text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_WORDBREAK);
+        } else text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
         if(note){
             RECT desc={tx,h-note-2,w-pad,h-2};
             text(dc,d->body_font,desc,c->description,RGB(188,213,230),DT_CENTER|DT_SINGLELINE|DT_VCENTER);
@@ -263,7 +295,7 @@ static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_NCHITTEST: {
         LRESULT hit=DefWindowProcW(window,msg,wp,lp);
         POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ScreenToClient(window,&p);
-        if(hit==HTCLIENT && p.y<px(d,50) && p.x<d->width-px(d,80))return HTCAPTION;
+        if(hit==HTCLIENT && p.y<px(d,50) && p.x<d->width-max(32,px(d,80)))return HTCAPTION;
         return hit; }
     case WM_ERASEBKGND:return 1;
     case WM_DRAWITEM:paint_card(d,(DRAWITEMSTRUCT*)lp);return TRUE;
@@ -282,11 +314,17 @@ static LRESULT CALLBACK procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         if(d->background) {HDC bg=CreateCompatibleDC(dc);HGDIOBJ old=SelectObject(bg,d->background);
             BitBlt(dc,0,0,d->width,d->height,bg,0,0,SRCCOPY);SelectObject(bg,old);DeleteDC(bg);}
         if(!d->glasses){
-            int edge=max(32,px(d,82)),mid=max(25,px(d,62));
+            int edge=max(32,px(d,82)),mid=d->width<400?22:max(25,px(d,62));
             RECT title={edge,2,d->width-edge,mid};
             RECT info={6,mid,d->width-6,max(44,px(d,101))};
             text(dc,d->heading_font,title,d->heading,RGB(246,250,255),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-            text(dc,d->body_font,info,d->subtitle,RGB(184,210,236),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+            if(d->width<400)text(dc,d->body_font,info,d->subtitle,RGB(184,210,236),DT_CENTER|DT_WORDBREAK);
+            else text(dc,d->body_font,info,d->subtitle,RGB(184,210,236),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+        }else if(d->compact_header){
+            RECT heading={px(d,24)+max(58,px(d,104))+4,1,d->width-34,23};
+            RECT info={4,23,d->width-4,44};
+            text(dc,d->heading_font,heading,d->heading,RGB(242,245,247),DT_SINGLELINE|DT_VCENTER);
+            text(dc,d->body_font,info,d->subtitle,RGB(177,196,206),DT_CENTER|DT_WORDBREAK);
         }else{
         int logo_size=max(16,px(d,38));
         HICON logo=LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(1),IMAGE_ICON,

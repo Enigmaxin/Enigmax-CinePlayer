@@ -93,8 +93,10 @@ local last_activity, last_paint, last_move = 0, 0, 0
 local outside_since, mouse_suppressed
 local previous = ''
 local timer
+local zoom_drag, grab=false,nil
 local single_click
 local function cancel_click()
+    grab=nil
     if single_click then single_click:kill();single_click=nil end
 end
 local startup_choice=false
@@ -181,10 +183,10 @@ local function areas()
         end
         mp.disable_key_bindings('enigmax_bottom');mp.disable_key_bindings('enigmax_top');return
     end
-    mp.enable_key_bindings('enigmax_show','allow-vo-dragging+allow-hide-cursor')
+    mp.enable_key_bindings('enigmax_show',zoom_drag and 'allow-hide-cursor' or 'allow-vo-dragging+allow-hide-cursor')
     -- Hidden does not mean unclickable: otherwise a fast first press can
     -- become a VO window drag before Lua has enabled the bottom section.
-    if choosing() or mp.get_property_bool('idle-active',true) then
+    if grab or choosing() or mp.get_property_bool('idle-active',true) then
         mp.disable_key_bindings('enigmax_bottom');mp.disable_key_bindings('enigmax_top');return
     end
     if dragging then
@@ -240,20 +242,68 @@ timer=mp.add_periodic_timer(0.1,function()
     if mp.get_time()-outside_since>=hide_delay then mouse_suppressed=true;hide() else paint(false) end
 end)
 timer:kill()
+mp.observe_property('user-data/enigmax-zoom-drag','native',function(_,v)
+    local enabled=v=='yes' or v==true
+    if enabled~=zoom_drag then
+        zoom_drag=enabled
+        grab=nil
+        mp.disable_key_bindings('enigmax_show')
+        areas()
+    end
+end)
+local function image_down()
+    if not zoom_drag or popup_open or disc_menu() or choosing() or over_controls()
+       or mp.get_property_bool('idle-active',true) then return end
+    local x,y=mp.get_mouse_pos()
+    if x and y then grab={x=x,y=y,t=-1};areas() end
+end
+local function image_move(flush)
+    if not grab then return end
+    local x,y=mp.get_mouse_pos()
+    local w,h=mp.get_osd_size()
+    if not x or not y or not w or not h or w<=0 or h<=0 then return end
+    local dx,dy=x-grab.x,y-grab.y
+    local now=mp.get_time()
+    if not grab.active and dx*dx+dy*dy<25 then return end
+    if not flush and now-grab.t<0.016 then return end
+    if dx==0 and dy==0 then return end
+    if single_click then single_click:kill();single_click=nil end
+    if projection=='sbs' then w=w/2
+    elseif projection=='ou' then h=h/2
+    elseif projection=='framepack' then
+        local scale=math.min(w/1920,h/2205)
+        w,h=1920*scale,1080*scale
+    end
+    mp.commandv('script-message-to',target,'zoom','drag',tostring(dx/w),tostring(dy/h))
+    grab.x,grab.y,grab.t,grab.active=x,y,now,true
+end
+local function image_up()
+    if grab then
+        image_move(true)
+        local moved=grab.active
+        grab=nil
+        areas()
+        if moved then return end
+    elseif zoom_drag and not (disc_menu() or choosing() or mp.get_property_bool('idle-active',true)) then
+        return
+    end
+    screen_click()
+end
 mp.set_key_bindings({
-    {'mbtn_left',screen_click},
+    {'mbtn_left',image_up,image_down},
     {'mbtn_left_dbl',function() cancel_click();if not disc_menu() then mp.commandv('cycle','fullscreen') end end},
     {'mouse_move',function()
+        image_move(false)
         cursor_draw(true)
         if disc_menu() then mp.commandv('discnav','mouse-move') end
         if not mouse_suppressed or over_controls() or dragging then show() end
         if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end
     end},
-    {'mouse_leave',function() cursor_time=-10;cursor_remove();if popup_open then return end;if dragging then input('cancel') end;if not pinned then hide() end end},
+    {'mouse_leave',function() if grab then grab=nil;areas() end;cursor_time=-10;cursor_remove();if popup_open then return end;if dragging then input('cancel') end;if not pinned then hide() end end},
     {'wheel_up',function() input('wheelup') end},
     {'wheel_down',function() input('wheeldown') end},
 },'enigmax_show','force')
-mp.enable_key_bindings('enigmax_show','allow-vo-dragging+allow-hide-cursor')
+mp.enable_key_bindings('enigmax_show',zoom_drag and 'allow-hide-cursor' or 'allow-vo-dragging+allow-hide-cursor')
 local disc_keys={}
 for _,pair in ipairs({{'LEFT','left'},{'RIGHT','right'},{'UP','up'},{'DOWN','down'},{'ENTER','select'},{'ESC','prev'},{'BS','prev'}}) do
     local nav=pair[2]

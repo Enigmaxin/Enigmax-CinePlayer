@@ -48,6 +48,8 @@ pub struct State {
     detection_dirty: bool,
     pub prefs: Settings,
     pub parallax: f32,
+    pub zoom: crate::zoom::Zoom,
+    pub zoom_pan: [f64; 2],
     parallax_ready: bool,
     pub hdr_sdr: bool,
     pub passthrough: u8,
@@ -279,6 +281,8 @@ impl State {
             detection_dirty: false,
             prefs,
             parallax: 0.0,
+            zoom: Default::default(),
+            zoom_pan: [0.; 2],
             parallax_ready: false,
             hdr_sdr: false,
             passthrough: 0,
@@ -338,6 +342,8 @@ impl State {
         self.disc.decision = None;
         self.disc.inspected = None;
         self.parallax = 0.0;
+        self.zoom = Default::default();
+        self.zoom_pan = [0.; 2];
         self.parallax_ready = false;
         self.flush_history();
         self.last_remembered = false;
@@ -702,6 +708,11 @@ fn load_checked(
     } else {
         format!(",sub-files={}", value(&sub_files.join(";")))
     };
+    if !same_source {
+        s.zoom = Default::default();
+        s.zoom_pan = [0.; 2];
+    }
+    crate::zoom::reset_output(m)?;
     m.set("glsl-shaders", "")?;
     m.set("vf", "")?;
     m.set("video-crop", "")?;
@@ -1174,7 +1185,7 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
     .map(|key| decoded[key].clone());
     let key = format!(
         "{w}/{h}/{l:?}/{}/{}/{ass:?}/{canvas:?}/{}/{}/{}/{}/{}/{}",
-        s.parallax_ready,
+        (s.parallax_ready as u8) + 2 * (s.zoom.active() as u8),
         graph_prefs.encode(),
         s.hdr_sdr,
         s.generation,
@@ -1234,6 +1245,13 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
     let mut shader_path = None;
     let raw_vf = s.raw.map(|i| i.metadata.filter()).unwrap_or_default();
     let mut desired_vf = raw_vf.clone();
+    let prepare_zoom = |source: String| {
+        if preblend && s.zoom.active() {
+            crate::zoom::before_subtitles(source, l)
+        } else {
+            source
+        }
+    };
     let renderer = if preblend { "gpu" } else { "gpu-next" };
     m.set("blend-subtitles", if preblend { "video" } else { "no" })?;
 
@@ -1398,7 +1416,10 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
             }
             let path = s.shaders.path(
                 &s.dir,
-                stereo::dynamic_shader(stereo::shader(p, l, hdr || gamma == "srgb")?, !preblend),
+                stereo::dynamic_shader(
+                    prepare_zoom(stereo::shader(p, l, hdr || gamma == "srgb")?),
+                    !preblend,
+                ),
             )?;
             shader_path = Some(path);
         }
@@ -1407,9 +1428,13 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
         m.set("hwdec", "auto")?;
         let second = (p.output == Output::Right) ^ p.swap;
         {
-            let path = s
-                .shaders
-                .path(&s.dir, crate::subtitles::eye_shader(l.horizontal(), second))?;
+            let shader = crate::subtitles::eye_shader(l.horizontal(), second);
+            let shader = if preblend && s.zoom.active() {
+                stereo::dynamic_shader(prepare_zoom(shader), false)
+            } else {
+                shader
+            };
+            let path = s.shaders.path(&s.dir, shader)?;
             shader_path = Some(path);
             m.set("video-aspect-override", &format!("{aspect:.12}"))?;
         }
@@ -1418,6 +1443,7 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
         if l.packed()
             && p.output == Output::Original
             && (s.parallax_ready
+                || s.zoom.active()
                 || p.swap
                 || p.delivery == stereo::Delivery::FramePack
                 || (!l.horizontal() && p.delivery != stereo::Delivery::Native))
@@ -1425,7 +1451,13 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
             let path = s.shaders.path(
                 &s.dir,
                 stereo::dynamic_shader(
-                    stereo::packed_shader(l, p.delivery, p.swap, aspect),
+                    prepare_zoom(stereo::packed_shader_with_zoom(
+                        l,
+                        p.delivery,
+                        p.swap,
+                        aspect,
+                        s.zoom.active() && !preblend,
+                    )),
                     !preblend,
                 ),
             )?;
@@ -1475,6 +1507,7 @@ pub fn apply(m: &Mpv, s: &mut State) -> Result<(), String> {
     if m.get("video-crop").as_deref() != Some("") {
         m.set("video-crop", "")?;
     }
+    crate::zoom::refresh(m, s)?;
     s.applied = Some(key);
     Ok(())
 }

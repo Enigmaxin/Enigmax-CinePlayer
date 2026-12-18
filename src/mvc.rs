@@ -133,9 +133,31 @@ type Seek = unsafe extern "C" fn(*mut c_void, i64) -> i64;
 type Size = unsafe extern "C" fn(*mut c_void) -> i64;
 type Close = unsafe extern "C" fn(*mut c_void);
 type Error = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+// avutil can keep a log callback thunk in libmpv after mpv_terminate_destroy.
+// An independent probe or reader can outlive that player. Keep only the module
+// mapped until the last consumer drops cine_mvc, without retaining an mpv client.
+pub(crate) struct MvcLibrary {
+    // Rust drops these fields in declaration order.
+    module: Library,
+    _mpv: Library,
+}
+impl MvcLibrary {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        let dir = path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("Ruta del motor inválida")?;
+        let mpv = Library::load(&dir.join("libmpv-2.dll"))?;
+        let module = Library::load(path)?;
+        Ok(Self { module, _mpv: mpv })
+    }
+    pub(crate) fn symbol(&self, name: &CStr) -> Result<*mut c_void, String> {
+        self.module.symbol(name)
+    }
+}
 struct Api {
     runtime: std::path::PathBuf,
-    _library: Library,
+    _library: MvcLibrary,
     cancel_create: unsafe extern "C" fn() -> *mut c_void,
     cancel_set: Close,
     cancel_free: Close,
@@ -157,7 +179,7 @@ unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 impl Api {
     fn load(path: &Path) -> Result<Arc<Self>, String> {
-        let l = Library::load(path)?;
+        let l = MvcLibrary::load(path)?;
         // SAFETY: native/cine_mvc.h is built and shipped with this application.
         unsafe {
             let version: unsafe extern "C" fn() -> c_int =
