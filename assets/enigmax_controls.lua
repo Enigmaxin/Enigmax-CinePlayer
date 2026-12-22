@@ -13,6 +13,7 @@ mp.add_periodic_timer(5,function()
     if pos and duration then mp.set_property('user-data/enigmax-checkpoint',table.concat({tostring(pos),tostring(duration),mp.get_property('path','')},'|')) end
 end)
 local large_controls=false
+local xr_controls=false
 local projection = 'mono'
 local cursor_enabled = true
 local last_cursor
@@ -67,6 +68,12 @@ local function cursor_draw(moved)
     local size=large_controls and math.max(24,math.min(48,h/32)) or math.max(16,math.min(36,h/45))
     for _,r in ipairs(views) do
         local sx,sy=math.max(6,math.floor(size*r[3]/w)),math.max(6,math.floor(size*r[4]/h))
+        if xr_controls then
+            -- Express the cursor in eye space too, including half-width/height formats.
+            local fraction=large_controls and 1/32 or 1/45
+            sx=math.max(6,math.min(48,math.floor(r[3]*9/16*fraction)))
+            sy=math.max(6,math.min(48,math.floor(r[4]*fraction)))
+        end
         local px,py=math.floor(r[1]+u*r[3]),math.floor(r[2]+v*r[4])
         data[#data+1]=px;data[#data+1]=py
         data[#data+1]=sx;data[#data+1]=sy
@@ -145,7 +152,35 @@ local function payload()
     return table.concat({w,h,x,y,number('time-pos'),number('duration'),math.min(100,number('volume')),
         mp.get_property_bool('pause',false) and 1 or 0,mp.get_property_bool('mute',false) and 1 or 0,mp.get_time()<volume_until and volume_feedback or 0}, '|')
 end
+-- Keep the mouse capture limited to the visible shelf in each eye.
+-- Logical dimensions match Viewport::for_controls and Layout::presentation.
 local function panel_areas(w,h)
+    if xr_controls then
+        local floor=math.floor
+        local lw=math.max(640,math.min(w,floor(h*16/9),3840))
+        local lh=floor(lw*9/16)
+        local size=floor(lw/(large_controls and 30 or 34))
+        local span=floor(lw*55/100)
+        local left=floor((lw-span)/2)
+        local base=floor(lh*64/100)+2*size
+        local function shelf(x,y,ew,eh)
+            return {x+floor(left*ew/lw), y+floor((base-4*size)*eh/lh),
+                    x+math.ceil((left+span)*ew/lw), y+math.ceil(base*eh/lh)}
+        end
+        if projection=='sbs' then
+            local split=floor(w/2)
+            return shelf(0,0,split,h),shelf(split,0,w-split,h)
+        elseif projection=='ou' then
+            local split=floor(h/2)
+            return shelf(0,split,w,h-split),shelf(0,0,w,split)
+        elseif projection~='framepack' then
+            return shelf(0,0,w,h)
+        end
+        local scale=math.min(w/1920,h/2205)
+        local ew,eh=floor(1920*scale),floor(1080*scale)
+        local x,y=floor((w-ew)/2),floor((h-2205*scale)/2)
+        return shelf(x,y+floor(1125*scale),ew,eh),shelf(x,y,ew,eh)
+    end
     local ph = math.min(h, math.max(large_controls and 120 or 88, math.min(large_controls and 216 or 160, math.floor(h*(large_controls and 0.135 or 0.1)+0.5))))
     if projection == 'framepack' then
         local scale=math.min(w/1920,h/2205)
@@ -455,6 +490,7 @@ mp.register_script_message('experience',function(body)
     outside_since=nil
     hide_delay=tonumber(settings.hide) or 0.45
     large_controls=settings.large==true
+    xr_controls=settings.xr==true
     pinned=settings.pinned==true
     if type(settings.keys)=='table' and #settings.keys==4 then
         local bindings={}

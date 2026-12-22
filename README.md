@@ -1,6 +1,8 @@
-# Enigmax CinePlayer 1.2.3 — Windows 11 x64
+# Enigmax CinePlayer 1.2.4 — Windows 11 x64
 
-## Guía rápida de la versión 1.2.3
+## Guía rápida de la versión 1.2.4
+
+En **Configuración → Presentación de controles → Gafas XR** puedes centrar los controles y menús durante cualquier reproducción. Verás un único panel en 2D, en vistas de un solo ojo y en anaglifo, y uno por ojo en SBS, OU y Frame Packing. El panel flotante ocupa el 55 % del ancho de cada vista y se centra al 64 % de la altura. La ocultación en XR parte de dos segundos con el perfil estándar. Puedes elegir otro tiempo o dejarlo siempre visible. Se conserva la selección al cerrar. Para salir del perfil elige Estándar o TV / VR.
 
 - En Imagen → Zoom, «Llenar pantalla» amplía sin deformar y recorta los bordes. Examina las bandas horizontales y laterales una vez por pulsación, antes del zoom y de la conversión 3D. Si el plano está oscuro, repítelo en una escena luminosa o usa «Zoom manual» (100–200 %). «Original», «Restablecer» y el doble clic en el deslizador recuperan el encuadre. Si el llenado supera el 200 %, el deslizador parte del valor aplicado. Usa Alt con + o − o Ctrl con la rueda para ajustar el zoom, arrastra la imagen ampliada o usa Alt con las flechas para desplazarla y pulsa Alt + Retroceso para restablecer. El zoom se reinicia al abrir otra película. No se aplica a la navegación de menús de disco.
 - Pasa el puntero por la línea temporal para ver el capítulo. La rueda sobre Paralaje cambia la convergencia en pasos de 0,1 puntos porcentuales en salidas compatibles.
@@ -34,7 +36,7 @@ Extrae el ZIP completo en una carpeta con permiso de escritura. Abre EnigmaxCine
 - En Configuración → Presentación de controles, TV / VR amplía los botones y el cursor estéreo, deja margen en pantallas amplias y prolonga la visibilidad a cuatro segundos. Estándar restaura tamaño normal, cursor estéreo y ocultación tras 0,45 s. También puedes combinar tamaño y visibilidad. Elegir un tiempo desactiva la visibilidad permanente. Para cambiar atajos, abre Ayuda (F1) → Controles y mando.
 - Información de reproducción presenta las métricas disponibles mientras está abierto. Copiar diagnóstico excluye el nombre y la ruta de la película. Detalles técnicos muestra la información de las pistas.
 
-Consulta VERIFICACION_1.2.3.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
+Consulta VERIFICACION_1.2.4.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
 
 ## Acceso rápido al menú del disco
 
@@ -82,17 +84,17 @@ esa validación para futuras actualizaciones. No copies únicamente el EXE.
 ### Cómo actualizar desde 1.0.7 o anteriores
 
 1. Cierra CinePlayer.
-2. Descarga el **ZIP portátil completo** de 1.2.3 desde la release oficial.
+2. Descarga el **ZIP portátil completo** de 1.2.4 desde la release oficial.
 3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
    los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
-4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.2.3**.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.2.4**.
 
 El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
 extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
 Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
 paquete ampliado para las siguientes versiones.
 
-Los resultados actuales se documentan en VERIFICACION_1.2.3.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
+Los resultados actuales se documentan en VERIFICACION_1.2.4.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
 
 ## HDR, sonido y subtítulos
 

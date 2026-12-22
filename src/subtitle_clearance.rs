@@ -3,6 +3,7 @@ use crate::mpv::Mpv;
 use cineplayer_core::control_layout::{Layout, Projection};
 
 const BASE: &str = "user-data/enigmax-subtitle-position";
+const XR_BOTTOM: &str = "user-data/enigmax-xr-bottom";
 const CLEARANCE: &str = "user-data/enigmax-subtitle-clearance";
 
 fn number(m: &Mpv, key: &str) -> Option<f64> {
@@ -30,7 +31,9 @@ pub fn set_position(m: &Mpv, value: f64) -> Result<(), String> {
 }
 
 fn reserve(layout: &Layout, projection: Projection) -> f64 {
-    let fraction = if projection == Projection::FramePack {
+    let fraction = if layout.xr.is_some() {
+        (layout.height - layout.panel_top() + 8) as f64 / layout.height as f64
+    } else if projection == Projection::FramePack {
         let panel = layout.framepack_panels()[0];
         let scale = (layout.width as f64 / 1920.0).min(layout.height as f64 / 2205.0);
         (panel.h as f64 + (8.0 * panel.w as f64 / layout.width as f64).max(2.0)) / (1080.0 * scale)
@@ -45,6 +48,12 @@ pub fn controls(m: &Mpv, layout: Option<(&Layout, Projection)>) -> Result<(), St
     if number(m, BASE).is_none() {
         m.set(BASE, &position(m).to_string())?;
     }
+    let bottom = layout.filter(|(l, _)| l.xr.is_some()).map_or(0., |(l, _)| {
+        (l.panel_top() + l.panel) as f64 * 100. / l.height as f64
+    });
+    if number(m, XR_BOTTOM).unwrap_or_default() != bottom {
+        m.set(XR_BOTTOM, &bottom.to_string())?;
+    }
     let value = layout.map_or(0.0, |(l, p)| reserve(l, p));
     if number(m, CLEARANCE).is_none_or(|previous| (previous - value).abs() > 0.001) {
         m.set(CLEARANCE, &value.to_string())?;
@@ -52,6 +61,22 @@ pub fn controls(m: &Mpv, layout: Option<(&Layout, Projection)>) -> Result<(), St
     refresh(m)
 }
 
+fn fits_below(base: f64, bottom: f64, scale: f64) -> bool {
+    base >= bottom + 2. + 12. * scale.clamp(0.5, 3.)
+}
+#[test]
+fn xr_subtitle_space_keeps_low_lines_and_protects_large_captions() {
+    for large in [false, true] {
+        let l = Layout::presentation(3840, 1080, false, large, true, Projection::Sbs).unwrap();
+        let bottom = (l.panel_top() + l.panel) as f64 * 100. / l.height as f64;
+        assert!(fits_below(95., bottom, 1.));
+        assert!(!fits_below(85., bottom, 1.));
+        assert!(!fits_below(100., bottom, 2.));
+        assert!(
+            100. - reserve(&l, Projection::Sbs) < l.panel_top() as f64 * 100. / l.height as f64
+        );
+    }
+}
 pub fn refresh(m: &Mpv) -> Result<(), String> {
     let base = position(m);
     let supported = matches!(
@@ -63,7 +88,15 @@ pub fn refresh(m: &Mpv) -> Result<(), String> {
     } else {
         0.0
     };
-    let effective = if clearance > 0.0 {
+    // Estimate space for two lines. mpv exposes no live subtitle bounding box.
+    let below = if clearance > 0.0 {
+        number(m, XR_BOTTOM).is_some_and(|bottom| {
+            bottom > 0. && fits_below(base, bottom, number(m, "sub-scale").unwrap_or(1.))
+        })
+    } else {
+        false
+    };
+    let effective = if clearance > 0.0 && !below {
         base.min(100.0 - clearance)
     } else {
         base
@@ -311,6 +344,43 @@ mod tests {
                     "Original position not restored: {packing:?}/{codec}"
                 );
                 assert_eq!(number(&m, "sub-pos"), Some(100.0));
+                {
+                    for large in [false, true] {
+                        let xr = Layout::presentation(
+                            w as i32, h as i32, false, large, true, projection,
+                        )
+                        .unwrap();
+                        controls(&m, Some((&xr, projection))).unwrap();
+                        pump(&mut m);
+                        let actual = m.screenshot_pixels_kind("window").unwrap().2;
+                        assert!(
+                            actual == before,
+                            "XR moved default subtitles {packing:?}/{codec}"
+                        );
+                        let pixels = vec![0; (xr.width * xr.panel * 4) as usize];
+                        for plane in cineplayer_core::control_layout::project(
+                            &pixels,
+                            &xr,
+                            projection,
+                            Glasses::RedCyan,
+                        ) {
+                            let overlap =
+                                actual.as_chunks::<4>().0.iter().enumerate().any(|(i, p)| {
+                                    let (x, y) = ((i % w) as i32, (i / w) as i32);
+                                    x >= plane.x
+                                        && x < plane.x + plane.width
+                                        && y >= plane.y
+                                        && y < plane.y + plane.height
+                                        && p[..3].iter().any(|c| *c > 100)
+                                });
+                            assert!(
+                                !overlap,
+                                "XR overlap {packing:?}/{delivery:?}/{codec}, large={large}"
+                            );
+                        }
+                        controls(&m, None).unwrap();
+                    }
+                }
             }
         }
         // A user edit during visibility is the base saved for the next session.

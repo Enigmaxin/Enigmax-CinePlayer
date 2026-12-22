@@ -1,6 +1,8 @@
 //! Shared projection and inverse pointer mapping for stereoscopic popups.
 use crate::control_layout::{Plane, Projection, Rect};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Viewport {
+    physical: (i32, i32),
     pub width: i32,
     pub height: i32,
     pub projection: Projection,
@@ -8,13 +10,23 @@ pub struct Viewport {
 impl Viewport {
     pub fn new(width: i32, height: i32, projection: Projection) -> Option<Self> {
         ((160..=8192).contains(&width) && (100..=8192).contains(&height)).then_some(Self {
+            physical: (width, height),
             width,
             height,
             projection,
         })
     }
+    /// A 16:9 logical eye avoids squeezing controls on native Full SBS displays.
+    pub fn for_controls(w: i32, h: i32, p: Projection, xr: bool) -> Option<Self> {
+        let mut v = Self::new(w, h, p)?;
+        if xr {
+            v.width = w.min(h * 16 / 9).clamp(640, 3840);
+            v.height = v.width * 9 / 16;
+        }
+        Some(v)
+    }
     pub fn eyes(&self) -> Vec<Rect> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = self.physical;
         match self.projection {
             Projection::Sbs => vec![
                 Rect {
@@ -89,6 +101,15 @@ impl Viewport {
                 let h = (rect.h as f64 * r.h as f64 / self.height as f64)
                     .round()
                     .max(1.0) as i32;
+                if (w, h) == (rect.w, rect.h) {
+                    return Plane {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                        pixels: pixels.to_vec(),
+                    };
+                }
                 let mut output = vec![0; (w * h) as usize * 4];
                 for yy in 0..h {
                     for xx in 0..w {

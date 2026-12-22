@@ -82,6 +82,8 @@ local function on_state(_,value)
                 x=state.x+state.width-12-(3-button_slot)*(bw+6)+bw/2
             end
             local y=index<0 and state.y+state.header/2 or state.y+state.header+(index-state.offset+0.5)*state.row
+            x=x*state.w/(state.logical_w or state.w)
+            y=y*state.h/(state.logical_h or state.h)
             local depth=0
             local second=cfg.eye==1
             local sign=second and -1 or 1

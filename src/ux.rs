@@ -58,7 +58,9 @@ pub struct Ux {
     pub mark_revision: u64,
     pub autoplay: bool,
     pub hide_ms: u64,
+    hide_custom: bool,
     pub large: bool,
+    pub xr: bool,
     pub pinned: bool,
     pub shortcuts: bool,
     keys: [String; 4],
@@ -77,7 +79,9 @@ impl Default for Ux {
             mark_revision: 0,
             autoplay: false,
             hide_ms: 450,
+            hide_custom: false,
             large: false,
+            xr: false,
             pinned: false,
             shortcuts: true,
             keys: ["Ctrl+r", "Ctrl+g", "Ctrl+z", "Ctrl+b"].map(str::to_owned),
@@ -205,11 +209,13 @@ impl Ux {
             return Self::default();
         }
         let mut u = Self {
+            hide_custom: v["hide_custom"].as_bool().unwrap_or(false),
             hide_ms: v["hide_ms"]
                 .as_u64()
                 .filter(|n| [450, 1000, 2000, 4000].contains(n))
                 .unwrap_or(450),
             large: v["large"].as_bool().unwrap_or(false),
+            xr: v["xr"].as_bool().unwrap_or(false),
             pinned: v["pinned"].as_bool().unwrap_or(false),
             shortcuts: v["shortcuts"].as_bool().unwrap_or(true),
             ..Self::default()
@@ -236,7 +242,7 @@ impl Ux {
     fn persist(&self, dir: &Path, remove: Option<usize>) -> Result<(), String> {
         write(
             &dir.join("config/experience.json"),
-            &json!({"version":1,"hide_ms":self.hide_ms,"large":self.large,"pinned":self.pinned,"shortcuts":self.shortcuts,"keys":self.keys,"recent":self.recent,"marks":self.marks}),
+            &json!({"version":1,"hide_ms":self.hide_ms,"hide_custom":self.hide_custom,"large":self.large,"xr":self.xr,"pinned":self.pinned,"shortcuts":self.shortcuts,"keys":self.keys,"recent":self.recent,"marks":self.marks}),
             &self.original.borrow(),
             remove,
         )?;
@@ -244,12 +250,20 @@ impl Ux {
             .replace([self.recent.clone(), self.marks.clone()]);
         Ok(())
     }
+    fn delay(&self) -> u64 {
+        if self.xr && !self.hide_custom && self.hide_ms == 450 {
+            2000
+        } else {
+            self.hide_ms
+        }
+    }
     pub fn configure(&self, m: &Mpv) -> Result<(), String> {
         m.set(
             "user-data/enigmax-large-controls",
             if self.large { "yes" } else { "no" },
         )?;
-        m.command(&["script-message-to","enigmax_controls","experience",&json!({"hide":self.hide_ms as f64/1000.0,"pinned":self.pinned,"shortcuts":self.shortcuts,"large":self.large,"keys":self.keys}).to_string()])
+        m.set("user-data/enigmax-xr", if self.xr { "yes" } else { "no" })?;
+        m.command(&["script-message-to","enigmax_controls","experience",&json!({"hide":self.delay() as f64/1000.0,"pinned":self.pinned,"shortcuts":self.shortcuts,"large":self.large,"xr":self.xr,"keys":self.keys}).to_string()])
     }
 }
 pub fn time(seconds: f64) -> String {
@@ -317,7 +331,7 @@ fn disabled(label: &str) -> Entry {
 pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
     let appearance = windows::Menu::new()?;
     let timed = !s.ux.pinned;
-    let preset = timed && s.features.prefs.cursor;
+    let preset = !s.ux.xr && timed && s.features.prefs.cursor;
     appearance.item(
         8534,
         "Estándar",
@@ -328,6 +342,7 @@ pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
         "TV / VR",
         preset && s.ux.large && s.ux.hide_ms == 4000,
     )?;
+    appearance.item(8535, "Gafas XR", s.ux.xr)?;
     appearance.separator();
     appearance.item(8530, "Controles grandes", s.ux.large)?;
     appearance.separator();
@@ -342,7 +357,7 @@ pub fn configuration(root: &windows::Menu, s: &State) -> Result<(), String> {
         appearance.item(
             8540 + i as u32,
             &format!("{} {value}", crate::i18n::tr("Ocultar controles tras")),
-            timed && s.ux.hide_ms == *n,
+            timed && s.ux.delay() == *n,
         )?;
     }
     root.submenu("Presentación de controles", appearance)?;
@@ -993,7 +1008,14 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             s.ux.queue.clear();
             Ok(())
         }
+        8535 => {
+            s.ux.xr = true;
+            s.ux.configure(m)?;
+            s.ux.save(&s.dir)
+        }
         8533 | 8534 => {
+            s.ux.xr = false;
+            s.ux.hide_custom = false;
             s.ux.large = id == 8533;
             s.ux.hide_ms = if s.ux.large { 4000 } else { 450 };
             s.ux.pinned = false;
@@ -1010,6 +1032,7 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
                 8532 => s.ux.shortcuts = !s.ux.shortcuts,
                 _ => {
                     s.ux.pinned = false;
+                    s.ux.hide_custom = true;
                     s.ux.hide_ms = [450, 1000, 2000, 4000][(id - 8540) as usize];
                 }
             }
@@ -1741,13 +1764,20 @@ mod tests {
         for (id, large, pin, ms) in [
             (8531, true, true, 2000),
             (8531, true, true, 2000),
+            (8535, true, true, 2000),
             (8533, true, false, 4000),
             (8534, false, false, 450),
         ] {
             action(&m, &mut s, id).unwrap();
             let saved = Ux::load(d.path());
+            assert_eq!(saved.xr, id == 8535);
             assert_eq!((saved.large, saved.pinned, saved.hide_ms), (large, pin, ms));
         }
+        action(&m, &mut s, 8535).unwrap();
+        assert_eq!(s.ux.delay(), 2000);
+        assert_eq!(Ux::load(d.path()).delay(), 2000);
+        action(&m, &mut s, 8540).unwrap();
+        assert_eq!(Ux::load(d.path()).delay(), 450);
         s.disc.native = true;
         s.ux.autoplay = true;
         s.ux.queue.push("never-open.mkv".into());

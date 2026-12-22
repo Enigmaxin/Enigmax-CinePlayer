@@ -60,7 +60,7 @@ pub fn choose(
     content: &str,
     choices: &[(i32, &str)],
 ) -> Result<u32, String> {
-    if crate::popup::stereo(m) {
+    if crate::popup::stereo(m) || crate::popup::xr_active(m) {
         let mut entries = choices
             .iter()
             .map(|(id, label)| crate::popup::Entry::action(*id as u32, (*label).into()))
@@ -576,7 +576,7 @@ impl Drop for Branding {
 pub struct Menu(Handle);
 /// Player-owned information uses the same stereo surface as its menus.
 pub fn player_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
-    if !crate::popup::stereo(m) {
+    if !crate::popup::stereo(m) && !crate::popup::xr_active(m) {
         message(text, error);
         return;
     }
@@ -683,6 +683,7 @@ impl Menu {
     }
     pub(crate) fn show_titled(&self, m: &crate::mpv::Mpv, title: &str) -> Result<u32, String> {
         if crate::popup::needs_eye_projection(crate::popup::projection(m))
+            || crate::popup::xr_active(m)
             || m.user_data("user-data/enigmax-toolbar-popup").as_deref() == Some("yes")
         {
             return crate::popup::show(m, title, self.entries()?);

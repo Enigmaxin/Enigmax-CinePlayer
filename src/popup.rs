@@ -59,6 +59,10 @@ pub fn projection(m: &Mpv) -> Projection {
         _ => Projection::Mono,
     }
 }
+pub(crate) fn xr_active(m: &Mpv) -> bool {
+    m.user_data("user-data/enigmax-xr").as_deref() == Some("yes")
+        && m.get("idle-active").as_deref() != Some("yes")
+}
 pub fn stereo(m: &Mpv) -> bool {
     matches!(
         projection(m),
@@ -111,10 +115,20 @@ struct Geometry {
     visible: usize,
     font: i32,
 }
-fn geometry(w: i32, h: i32, count: usize, wide: bool) -> Result<Geometry, String> {
-    let l = Layout::new(w, h).ok_or("Tamaño del menú no válido")?;
+fn geometry(
+    w: i32,
+    h: i32,
+    count: usize,
+    wide: bool,
+    xr: bool,
+    large: bool,
+) -> Result<Geometry, String> {
+    let l = Layout::presentation(w, h, false, large, xr, Projection::Sbs)
+        .ok_or("Tamaño del menú no válido")?;
     let margin = (w / 80).clamp(8, 32);
-    let width = if wide {
+    let width = if xr && !wide {
+        (w * 42 / 100).clamp(280, 1040)
+    } else if wide {
         (w * 2 / 3).clamp(400, 1000)
     } else {
         (w / 3).clamp(240, 720)
@@ -126,20 +140,40 @@ fn geometry(w: i32, h: i32, count: usize, wide: bool) -> Result<Geometry, String
     } else {
         (h / 13).clamp(22, 64)
     };
-    let visible = ((h - l.panel - header - 3 * margin) / row).max(1) as usize;
+    let header = if xr { (h / 15).clamp(42, 86) } else { header };
+    let row = if xr {
+        (h / if wide { 23 } else { 15 })
+            .clamp(if wide { 26 } else { 34 }, if wide { 60 } else { 92 })
+    } else {
+        row
+    };
+    let available = l.panel_top();
+    let visible = ((available - header - 3 * margin) / row).max(1) as usize;
     let visible = visible.min(if wide { 28 } else { 12 }).min(count.max(1));
     let height = header + row * visible as i32 + 8;
     Ok(Geometry {
         rect: Rect {
-            x: w - margin - width,
-            y: (h - l.panel - height - margin).max(0),
+            x: if xr {
+                (w - width) / 2
+            } else {
+                w - margin - width
+            },
+            y: if xr {
+                ((available - height) / 2).max(0)
+            } else {
+                (h - l.panel - height - margin).max(0)
+            },
             w: width,
             h: height,
         },
         header,
         row,
         visible,
-        font: (if wide { row * 3 / 5 } else { row / 3 }).clamp(11, 24),
+        font: if xr {
+            (h / if large { 36 } else { 41 }).clamp(13, 40).min(row - 6)
+        } else {
+            (if wide { row * 3 / 5 } else { row / 3 }).clamp(11, 24)
+        },
     })
 }
 fn activate(pages: &mut Vec<Page>, index: usize) -> Option<u32> {
@@ -327,6 +361,7 @@ fn show_sized(
         })
     });
     let mut canvas: Option<Canvas> = None;
+    let xr = xr_active(m);
     let theatre = m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes");
     let mut canvas_size = (0, 0);
     let diagnostics = pages[0].items.get(2).is_some_and(|e| e.id == 8585);
@@ -350,7 +385,8 @@ fn show_sized(
                 m.user_data("user-data/enigmax-popup-state")
             ));
         }
-        let view = Viewport::new(w, h, mode).ok_or("La superficie del menú no está disponible")?;
+        let view = Viewport::for_controls(w, h, mode, xr)
+            .ok_or("La superficie del menú no está disponible")?;
         let depth = pages.len();
         let panel_back = wide && live.is_some();
         let page = pages.last_mut().ok_or("Menú vacío")?;
@@ -361,22 +397,37 @@ fn show_sized(
             last_update = std::time::Instant::now();
             dirty = true;
         }
-        let mut g = geometry(w, h, page.items.len(), wide)?;
+        let mut g = geometry(
+            view.width,
+            view.height,
+            page.items.len(),
+            wide,
+            xr,
+            xr && theatre,
+        )?;
         // Adjustment panels keep the existing menu column and opener anchor;
         // only their row spacing is compact. Information windows are unchanged.
         if wide && live.is_some() {
-            let existing = geometry(w, h, page.items.len(), false)?;
+            let existing = geometry(
+                view.width,
+                view.height,
+                page.items.len(),
+                false,
+                xr,
+                xr && theatre,
+            )?;
             g.rect.x = existing.rect.x;
             g.rect.w = existing.rect.w;
         }
-        if (!wide || live.is_some())
+        if !xr
+            && (!wide || live.is_some())
             && let Some(button) = opener
             && let Some(layout) = toolbar_layout(m, w, h)
             && let Some((_, anchor)) = layout.regions.iter().find(|(b, _)| *b == button)
         {
             g.rect.x = anchor.x.clamp(8, (w - g.rect.w - 8).max(8));
         }
-        if theatre && w >= 800 {
+        if theatre && w >= 800 && !xr {
             let margin = (w / 12).min((w - g.rect.w) / 2);
             g.rect.x = g.rect.x.clamp(margin, w - g.rect.w - margin);
             g.font = (g.font + 3).min(g.row - 5);
@@ -621,7 +672,7 @@ fn show_sized(
                 c.text_clipped(
                     text_x,
                     y + if second.is_some() {
-                        5
+                        if xr { 1 } else { 5 }
                     } else {
                         (g.row - g.font) / 2
                     },
@@ -713,7 +764,7 @@ fn show_sized(
             #[cfg(test)]
             {
                 revision += 1;
-                m.set("user-data/enigmax-popup-state",&serde_json::json!({"revision":revision,"client":name,"w":w,"h":h,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
+                m.set("user-data/enigmax-popup-state",&serde_json::json!({"revision":revision,"client":name,"w":w,"h":h,"logical_w":view.width,"logical_h":view.height,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
             }
         }
         if m.get("path") != source
@@ -1030,11 +1081,13 @@ fn show_sized(
     }
 }
 fn toolbar_layout(m: &Mpv, w: i32, h: i32) -> Option<Layout> {
-    Layout::with_preferences(
+    Layout::presentation(
         w,
         h,
         m.user_data("user-data/enigmax-disc-session").as_deref() == Some("yes"),
         m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes"),
+        xr_active(m),
+        projection(m),
     )
 }
 fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
@@ -1129,6 +1182,22 @@ mod tests {
                 }
             }
             assert!(Instant::now() < until, "Message timeout: {wanted}");
+        }
+    }
+    #[test]
+    fn xr_pages_stay_centered_and_clear_of_transport() {
+        for w in [640, 960, 1920, 3840] {
+            let h = w * 9 / 16;
+            for large in [false, true] {
+                let l = Layout::presentation(w, h, true, large, true, Projection::Sbs).unwrap();
+                for wide in [false, true] {
+                    for n in [1, 4, 12, 100] {
+                        let g = geometry(w, h, n, wide, true, large).unwrap();
+                        assert!((2 * g.rect.x + g.rect.w - w).abs() <= 1);
+                        assert!(g.rect.y + g.rect.h <= l.panel_top());
+                    }
+                }
+            }
         }
     }
     #[test]
@@ -1422,8 +1491,79 @@ mod tests {
                 0,
                 "{case} toggle"
             );
-            println!("{case}: both eyes, nested menu, second 3D button press OK");
+            state.ux.xr = true;
+            state.ux.configure(&m).unwrap();
+            controls.sync(&m, &state).unwrap();
+            let l = toolbar_layout(&m, w, h).unwrap();
+            let view = l.xr.unwrap();
+            let r = l
+                .regions
+                .iter()
+                .find(|(b, _)| *b == Button::Stereo)
+                .unwrap()
+                .1;
+            for (eye, e) in view.eyes().iter().enumerate() {
+                m.set("user-data/enigmax-popup-test",&serde_json::json!({"plan":[u32::MAX,704],"eye":eye,"capture":dest.join(format!("{case}-xr-{eye}.png"))}).to_string()).unwrap();
+                let parent = Menu::new().unwrap();
+                let child = Menu::new().unwrap();
+                child.item(704, "Formato elegido", false).unwrap();
+                parent.submenu("Más opciones", child).unwrap();
+                assert_eq!(parent.show(&m).unwrap(), 704);
+                let x = e.x + (l.panel_left() + r.x + r.w / 2) * e.w / view.width;
+                let y = e.y + (l.panel_top() + r.y + r.h / 2) * e.h / l.height;
+                let body = format!("{w}|{h}|{x}|{y}|0|30|50|1|0|0");
+                m.set(
+                    "user-data/enigmax-popup-test",
+                    &serde_json::json!({"close_button":body}).to_string(),
+                )
+                .unwrap();
+                assert_eq!(
+                    show(
+                        &m,
+                        "Vídeo 3D",
+                        vec![Entry::action(1020, "3D original".into())]
+                    )
+                    .unwrap(),
+                    0
+                );
+            }
+            state.ux.xr = false;
+            state.ux.configure(&m).unwrap();
+            controls.sync(&m, &state).unwrap();
+            println!("{case}: standard and XR, both eyes, nested menu, second 3D button press OK");
         }
+        let original = state.prefs.output;
+        for (out, expected) in [
+            (Output::Left, Projection::Mono),
+            (Output::Anaglyph, Projection::Anaglyph),
+        ] {
+            state.prefs.output = out;
+            player::apply(&m, &mut state).unwrap();
+            state.ux.xr = true;
+            state.ux.configure(&m).unwrap();
+            controls.sync(&m, &state).unwrap();
+            assert_eq!(projection(&m), expected);
+            let (w, h) = dimensions(&m);
+            assert_eq!(
+                toolbar_layout(&m, w, h).unwrap().xr.unwrap().eyes().len(),
+                1
+            );
+            m.set("user-data/enigmax-toolbar-popup", "no").unwrap();
+            m.set("user-data/enigmax-popup-test",&serde_json::json!({"plan":[u32::MAX,704],"eye":0,"capture":dest.join(format!("{expected:?}-xr-single.png"))}).to_string()).unwrap();
+            let parent = Menu::new().unwrap();
+            let child = Menu::new().unwrap();
+            child.item(704, "Formato elegido", false).unwrap();
+            parent.submenu("Más opciones", child).unwrap();
+            assert_eq!(parent.show(&m).unwrap(), 704);
+            state.ux.xr = false;
+            state.ux.configure(&m).unwrap();
+            controls.sync(&m, &state).unwrap();
+            assert!(toolbar_layout(&m, w, h).unwrap().xr.is_none());
+            println!("{expected:?}: single XR popup, submenu and return to standard OK");
+        }
+        state.prefs.output = original;
+        player::apply(&m, &mut state).unwrap();
+        controls.sync(&m, &state).unwrap();
         let menu = Menu::new().unwrap();
         for id in 800..840 {
             menu.item(id, &format!("Capítulo {}", id - 799), false)

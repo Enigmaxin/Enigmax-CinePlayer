@@ -251,6 +251,9 @@ impl Features {
         ] {
             m.set(k, &v)?;
         }
+        if m.user_data("user-data/enigmax-xr").as_deref() == Some("yes") {
+            crate::subtitle_clearance::refresh(m)?;
+        }
         m.set("sub-ass-style-overrides", "")?;
         let style = if subtitle_is_srt(m) { p.style } else { [0; 5] };
         if style != [0; 5] || self.style_defaults.is_some() {

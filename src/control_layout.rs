@@ -45,7 +45,7 @@ pub enum Button {
     Volume,
     Seek,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -67,8 +67,133 @@ pub struct Layout {
     pub size: i32,
     pub regions: Vec<(Button, Rect)>,
     pub shelf: Rect,
+    pub xr: Option<crate::popup_geometry::Viewport>,
 }
 impl Layout {
+    pub fn presentation(
+        w: i32,
+        h: i32,
+        disc: bool,
+        large: bool,
+        xr: bool,
+        p: Projection,
+    ) -> Option<Self> {
+        if !xr {
+            return Self::with_preferences(w, h, disc, large);
+        }
+        let view = crate::popup_geometry::Viewport::for_controls(w, h, p, true)?;
+        // Draw only the visible floating panel. Coordinates inside it are local.
+        let height = view.height;
+        let size = view.width / if large { 30 } else { 34 };
+        let panel = size * 4;
+        let width = view.width * 55 / 100;
+        let span = width;
+        let shelf = Rect {
+            x: 0,
+            y: 1,
+            w: span,
+            h: size * 4 - 2,
+        };
+        use Button::*;
+        let mut regions = Vec::with_capacity(18);
+        regions.push((
+            Seek,
+            Rect {
+                x: shelf.x + size * 3,
+                y: size * 4 / 5,
+                w: span - size * 6,
+                h: size / 2,
+            },
+        ));
+        for b in [
+            PreviousChapter,
+            Back,
+            Play,
+            Forward,
+            NextChapter,
+            Chapters,
+            Mute,
+            Volume,
+            DiscMenu,
+            Info,
+            Swap,
+            Parallax,
+            Stereo,
+            Audio,
+            Subtitles,
+            Options,
+            Fullscreen,
+        ] {
+            if b == DiscMenu && !disc {
+                continue;
+            }
+            let w = match b {
+                Back | Forward => size * 3 / 2,
+                Stereo => size * 2,
+                Volume => size * 4,
+                Audio | Subtitles => size * 3,
+                _ => size,
+            };
+            let y = if matches!(
+                b,
+                PreviousChapter | Back | Play | Forward | NextChapter | Chapters | Mute | Volume
+            ) {
+                size * 3 / 2
+            } else {
+                size * 11 / 4
+            };
+            regions.push((
+                b,
+                Rect {
+                    x: 0,
+                    y,
+                    w,
+                    h: size,
+                },
+            ));
+        }
+        let mut l = Self {
+            width,
+            height,
+            panel,
+            size,
+            regions,
+            shelf,
+            xr: Some(view),
+        };
+        l.center_rows();
+        Some(l)
+    }
+    pub fn panel_left(&self) -> i32 {
+        self.xr.map_or(0, |v| (v.width - self.width) / 2)
+    }
+    pub fn panel_top(&self) -> i32 {
+        if self.xr.is_some() {
+            self.height * 64 / 100 - self.panel / 2
+        } else {
+            self.height - self.panel
+        }
+    }
+    pub fn center_rows(&mut self) {
+        if self.xr.is_none() {
+            return;
+        }
+        let gap = self.size / 4;
+        for y in [self.size * 3 / 2, self.size * 11 / 4] {
+            let span = self
+                .regions
+                .iter()
+                .filter(|(_, r)| r.y == y)
+                .map(|(_, r)| r.w + gap)
+                .sum::<i32>()
+                - gap;
+            let mut x = (self.width - span) / 2;
+            for (_, r) in self.regions.iter_mut().filter(|(_, r)| r.y == y) {
+                r.x = x;
+                x += r.w + gap;
+            }
+        }
+    }
     pub fn new(width: i32, height: i32) -> Option<Self> {
         Self::with_disc(width, height, false)
     }
@@ -281,6 +406,7 @@ impl Layout {
             panel,
             size,
             regions,
+            xr: None,
             shelf: Rect {
                 x: inset,
                 y: (panel / 12).max(4),
@@ -309,6 +435,12 @@ impl Layout {
         })
     }
     pub fn point(&self, p: Projection, x: f64, y: f64) -> Option<(f64, f64)> {
+        if let Some(view) = &self.xr {
+            let (u, v) = view.point(x, y)?;
+            let u = u - self.panel_left() as f64;
+            let v = v - self.panel_top() as f64;
+            return self.shelf.contains(u, v).then_some((u, v));
+        }
         if !x.is_finite()
             || !y.is_finite()
             || x < 0.0
@@ -378,7 +510,11 @@ impl Layout {
         if !x.is_finite() {
             return None;
         }
-        let x = if p == Projection::FramePack {
+        let x = if let Some(view) = &self.xr {
+            let eyes = view.eyes();
+            let eye = eyes.get(usize::from(second_eye)).unwrap_or(&eyes[0]);
+            (x - eye.x as f64) * view.width as f64 / eye.w as f64 - self.panel_left() as f64
+        } else if p == Projection::FramePack {
             let r = self.framepack_panels()[0];
             (x - r.x as f64 - depth_shift(self.width, r.w, second_eye) as f64) * self.width as f64
                 / r.w as f64
@@ -420,6 +556,17 @@ pub fn project(source: &[u8], layout: &Layout, p: Projection, g: Glasses) -> Vec
     let h = layout.panel as usize;
     if source.len() != w * h * 4 {
         return Vec::new();
+    }
+    if let Some(view) = &layout.xr {
+        return view.project(
+            Rect {
+                x: layout.panel_left(),
+                y: layout.panel_top(),
+                w: layout.width,
+                h: layout.panel,
+            },
+            source,
+        );
     }
     let make = |width: usize, height: usize, _eye: Option<bool>, _ana: bool| {
         if width == w && height == h {
@@ -548,6 +695,60 @@ pub fn anaglyph_hud(source: &[u8], width: i32, height: i32, g: Glasses) -> Vec<u
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xr_transport_and_pointer_are_aligned_in_both_eyes() {
+        use super::*;
+        for (w, h, p) in [
+            (1920, 1080, Projection::Mono),
+            (3840, 2160, Projection::Mono),
+            (961, 541, Projection::Anaglyph),
+            (640, 360, Projection::Mono),
+            (3840, 1080, Projection::Sbs),
+            (1920, 1080, Projection::Sbs),
+            (3840, 2160, Projection::Sbs),
+            (1920, 2160, Projection::Ou),
+            (961, 541, Projection::Ou),
+            (1920, 2205, Projection::FramePack),
+            (1280, 720, Projection::FramePack),
+        ] {
+            for large in [false, true] {
+                let l = Layout::presentation(w, h, true, large, true, p).unwrap();
+                assert_eq!(l.regions.len(), 18);
+                assert_eq!(l.panel_top() + l.panel / 2, l.height * 64 / 100);
+                assert_eq!(l.width, l.xr.unwrap().width * 55 / 100);
+                assert!(l.panel_top() + l.panel <= l.height * 81 / 100);
+                for (i, e) in l.xr.as_ref().unwrap().eyes().iter().enumerate() {
+                    for &(b, r) in &l.regions {
+                        assert!(
+                            r.x >= l.shelf.x
+                                && r.x + r.w <= l.shelf.x + l.shelf.w
+                                && r.y + r.h <= l.shelf.h
+                        );
+                        let x = |t: f64| {
+                            e.x as f64
+                                + ((l.panel_left() + r.x) as f64 + t * r.w as f64) * e.w as f64
+                                    / l.xr.unwrap().width as f64
+                        };
+                        let y = e.y as f64
+                            + (l.panel_top() + r.y + r.h / 2) as f64 * e.h as f64 / l.height as f64;
+                        assert_eq!(l.hit(p, x(0.5), y), Some(b));
+                        if matches!(b, Button::Volume | Button::Seek) {
+                            for t in [0., 0.1, 0.5, 0.95, 1.] {
+                                assert!(
+                                    (l.drag_fraction(b, p, i == 1, x(t)).unwrap() - t).abs() < 1e-6
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for p in [Projection::Mono, Projection::Anaglyph] {
+            let l = Layout::presentation(1920, 1080, false, false, false, p).unwrap();
+            assert!(l.xr.is_none());
+            assert_eq!(l.regions, Layout::new(1920, 1080).unwrap().regions);
+        }
+    }
     #[test]
     fn large_controls_keep_hit_testing_and_projection_consistent() {
         use super::*;

@@ -35,6 +35,7 @@ pub fn show(
 ) -> Result<u32, String> {
     if !native
         && (crate::popup::stereo(m)
+            || crate::popup::xr_active(m)
             || m.user_data("user-data/enigmax-toolbar-popup").as_deref() == Some("yes"))
     {
         let mut entries = choices

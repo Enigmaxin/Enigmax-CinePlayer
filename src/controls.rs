@@ -178,10 +178,14 @@ impl Canvas {
             )
         };
         pixels.fill(0);
-        let shelf = Rect {
-            y: 1,
-            h: layout.panel - 2,
-            ..layout.shelf
+        let shelf = if layout.xr.is_some() {
+            layout.shelf
+        } else {
+            Rect {
+                y: 1,
+                h: layout.panel - 2,
+                ..layout.shelf
+            }
         };
         self.rounded(shelf, (layout.panel / 8).max(6), [28, 16, 7, 190]);
     }
@@ -425,6 +429,7 @@ pub struct Controls {
     drag_origin: Option<(f64, f64)>,
     disc: bool,
     large: bool,
+    xr: bool,
 }
 impl Controls {
     pub fn chapters_changed(&mut self) {
@@ -762,7 +767,11 @@ impl Controls {
         self.config.clear();
     }
     pub fn sync(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
-        if self.large != s.ux.large {
+        if self.large != s.ux.large || self.xr != s.ux.xr {
+            self.xr = s.ux.xr;
+            self.clearance = None;
+            self.drag = None;
+            self.fraction = None;
             self.large = s.ux.large;
             self.canvas = None;
             self.last.clear();
@@ -898,10 +907,11 @@ impl Controls {
             Button::Stereo | Button::Swap => self.packed,
             _ => true,
         });
+        l.center_rows();
     }
     pub fn draw(&mut self, m: &Mpv, body: &str) -> Result<(), String> {
         let f = Frame::parse(body).ok_or("Estado de controles no válido")?;
-        let mut l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+        let mut l = Layout::presentation(f.w, f.h, self.disc, self.large, self.xr, self.mode)
             .ok_or("Tamaño de controles no válido")?;
         self.adapt(&mut l);
         let key = (l.width, l.height, l.panel, self.mode);
@@ -965,7 +975,11 @@ impl Controls {
             .as_ref()
             .is_none_or(|c| c.width != l.width || c.height != l.panel)
         {
-            self.canvas = Some(Canvas::new(l.width, l.panel)?);
+            self.canvas = Some(if l.xr.is_some() {
+                Canvas::with_font(l.width, l.panel, (l.size / 2).max(10))?
+            } else {
+                Canvas::new(l.width, l.panel)?
+            });
         }
         let hint = if let Some(sec) = preview {
             self.seek_hint(sec as f64, f.duration)
@@ -1178,6 +1192,7 @@ impl Controls {
                         "10↷"
                     },
                 ),
+                Button::DiscMenu if l.xr.is_some() => c.centered(*r, "BD"),
                 Button::DiscMenu => texts.push((r.x + r.w / 8, cy - l.panel / 10, "BD".into())),
                 Button::Stereo => c.centered(
                     *r,
@@ -1222,6 +1237,7 @@ impl Controls {
                         [255, 201, 96, 255],
                     );
                 }
+                Button::Info if l.xr.is_some() => c.centered(*r, "ⓘ"),
                 Button::Info => texts.push((r.x + r.w / 4, cy - l.panel / 10, "ⓘ".into())),
                 Button::Swap => {
                     if self.swapped {
@@ -1297,6 +1313,7 @@ impl Controls {
                         );
                     }
                 }
+                Button::Options if l.xr.is_some() => c.centered(*r, "⋯"),
                 Button::Options => texts.push((r.x + r.w / 5, cy - l.panel / 10, "⋯".into())),
                 Button::Mute => {
                     let x = r.x + r.w / 3;
@@ -1321,7 +1338,15 @@ impl Controls {
                         );
                     }
                     if f.muted {
-                        texts.push((r.x + r.w * 2 / 3, cy - l.panel / 10, "×".into()));
+                        texts.push((
+                            r.x + r.w * 2 / 3,
+                            cy - if l.xr.is_some() {
+                                l.size / 4
+                            } else {
+                                l.panel / 10
+                            },
+                            "×".into(),
+                        ));
                     }
                 }
                 Button::Fullscreen => {
@@ -1354,7 +1379,28 @@ impl Controls {
                 }
             }
         }
-        if l.width >= 600 {
+        if l.xr.is_some() {
+            let r = l.regions[0].1;
+            let t = Rect {
+                x: l.shelf.x + l.size / 5,
+                y: r.y - l.size / 4,
+                w: l.size * 13 / 5,
+                h: l.size,
+            };
+            c.centered(t, &time(shown));
+            let end = if self.remaining {
+                format!("−{}", time((f.duration - shown).max(0.)))
+            } else {
+                time(f.duration)
+            };
+            c.centered(
+                Rect {
+                    x: r.x + r.w + l.size / 5,
+                    ..t
+                },
+                &end,
+            );
+        } else if l.width >= 600 {
             let seek = l
                 .regions
                 .iter()
@@ -1428,13 +1474,25 @@ impl Controls {
             };
             caption = std::borrow::Cow::Owned(crate::i18n::tr(&label).into_owned());
         }
-        c.literal_text_clipped(
-            l.shelf.x + l.panel / 7,
-            2,
-            l.shelf.w - l.panel * 2 / 7,
-            l.panel * 24 / 100,
-            &caption,
-        );
+        if l.xr.is_some() {
+            c.centered(
+                Rect {
+                    x: l.shelf.x + l.size,
+                    y: 2,
+                    w: l.shelf.w - 2 * l.size,
+                    h: l.size * 3 / 4,
+                },
+                &caption,
+            );
+        } else {
+            c.literal_text_clipped(
+                l.shelf.x + l.panel / 7,
+                2,
+                l.shelf.w - l.panel * 2 / 7,
+                l.panel * 24 / 100,
+                &caption,
+            );
+        }
         for (x, y, text) in texts {
             c.text(x, y, &text);
         }
@@ -1480,7 +1538,7 @@ impl Controls {
     }
     pub fn input(&mut self, m: &Mpv, kind: &str, body: &str) -> Result<Input, String> {
         let f = Frame::parse(body).ok_or("Entrada de controles no válida")?;
-        let mut l = Layout::with_preferences(f.w, f.h, self.disc, self.large)
+        let mut l = Layout::presentation(f.w, f.h, self.disc, self.large, self.xr, self.mode)
             .ok_or("Tamaño de controles no válido")?;
         self.adapt(&mut l);
         match kind {
@@ -1504,10 +1562,14 @@ impl Controls {
                     self.last.clear();
                 }
                 self.drag = hit;
-                self.drag_second_eye = match self.mode {
-                    Projection::Ou => f.y >= (l.height / 2) as f64,
-                    Projection::FramePack => f.y >= l.framepack_panels()[1].y as f64,
-                    _ => f.x >= (l.width / 2) as f64,
+                self.drag_second_eye = if let Some(view) = &l.xr {
+                    view.eyes().get(1).is_some_and(|eye| eye.contains(f.x, f.y))
+                } else {
+                    match self.mode {
+                        Projection::Ou => f.y >= (l.height / 2) as f64,
+                        Projection::FramePack => f.y >= l.framepack_panels()[1].y as f64,
+                        _ => f.x >= (l.width / 2) as f64,
+                    }
                 };
                 if let Some(b @ (Button::Seek | Button::Volume)) = hit {
                     self.fraction = l.fraction(b, self.mode, f.x, f.y);
@@ -1637,6 +1699,110 @@ mod tests {
                 );
                 assert!(matches!(c.input(&m, "down", &body).unwrap(), Input::None));
                 assert!(matches!(c.input(&m, "up", &body).unwrap(), Input::DiscMenu));
+            }
+        }
+    }
+    #[test]
+    fn xr_rendered_shelves_match_and_keep_the_lower_margin_clear() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        for (k, v) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+        ] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        for (w, h, mode) in [
+            (1920, 1080, Projection::Mono),
+            (1920, 1080, Projection::Anaglyph),
+            (3840, 1080, Projection::Sbs),
+            (1920, 1080, Projection::Sbs),
+            (1920, 2160, Projection::Ou),
+            (1920, 2205, Projection::FramePack),
+        ] {
+            for large in [false, true] {
+                let mut c = Controls {
+                    mode,
+                    large,
+                    xr: true,
+                    packed: true,
+                    title: "Enigmax CinePlayer · XR".into(),
+                    ..Default::default()
+                };
+                c.draw(&m, &format!("{w}|{h}|-1|-1|6489|6674|60|0|0"))
+                    .unwrap();
+                let l = Layout::presentation(w, h, false, large, true, mode).unwrap();
+                let planes = control_layout::project(
+                    c.canvas.as_mut().unwrap().pixels(),
+                    &l,
+                    mode,
+                    Glasses::RedCyan,
+                );
+                if matches!(mode, Projection::Mono | Projection::Anaglyph) {
+                    assert_eq!(planes.len(), 1);
+                    for button in [
+                        Button::Volume,
+                        Button::Seek,
+                        Button::Audio,
+                        Button::Subtitles,
+                        Button::Options,
+                    ] {
+                        let r = l.regions.iter().find(|(b, _)| *b == button).unwrap().1;
+                        let body = format!(
+                            "{w}|{h}|{}|{}|6489|6674|60|0|0",
+                            l.panel_left() + r.x + r.w / 2,
+                            l.panel_top() + r.y + r.h / 2
+                        );
+                        c.input(&m, "down", &body).unwrap();
+                        assert_eq!(c.drag, Some(button));
+                        assert!(!c.drag_second_eye);
+                        if matches!(button, Button::Volume | Button::Seek) {
+                            assert!((c.fraction.unwrap() - 0.5).abs() < 0.01);
+                            let motion = format!(
+                                "{w}|{h}|{}|{}|6489|6674|60|0|0",
+                                l.panel_left() + r.x + 3 * r.w / 4,
+                                l.panel_top() + r.y + r.h / 2
+                            );
+                            c.input(&m, "move", &motion).unwrap();
+                            assert!((c.fraction.unwrap() - 0.75).abs() < 0.01);
+                        } else {
+                            let result = c.input(&m, "up", &body).unwrap();
+                            assert!(matches!(
+                                (button, result),
+                                (Button::Audio, Input::Audio)
+                                    | (Button::Subtitles, Input::Subtitles)
+                                    | (Button::Options, Input::Options)
+                            ));
+                        }
+                    }
+                } else {
+                    assert_eq!(planes.len(), 2);
+                    assert_eq!(planes[0].pixels, planes[1].pixels);
+                }
+                let eye = &planes[0];
+                if w == 3840 {
+                    assert_eq!(eye.width, 1056);
+                    assert_eq!(eye.x, 432);
+                    assert_eq!(eye.y + eye.height / 2, 691);
+                }
+                assert!(eye.pixels.iter().any(|b| *b != 0));
+                assert!(
+                    eye.pixels[eye.pixels.len() - eye.width as usize * 4..]
+                        .iter()
+                        .all(|b| *b == 0)
+                );
+                if w == 3840
+                    && let Some(path) = std::env::var_os("ENIGMAX_XR_TEST_DIR")
+                {
+                    std::fs::write(
+                        std::path::PathBuf::from(path).join(format!("eye-{large}.bgra")),
+                        &eye.pixels,
+                    )
+                    .unwrap();
+                }
             }
         }
     }
