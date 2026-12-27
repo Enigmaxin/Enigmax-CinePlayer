@@ -49,6 +49,11 @@ try {
     $null=Expand-ValidatedPayload $partial $stage $version
     [IO.File]::Move($partial,$package)
 } finally {Remove-OwnedStage $stage $output}
+if (!$ExecutablePath) {
+    # Keep the local inventory in sync with the validated portable payload.
+    $inventory = foreach ($entry in $hashes) { "$($entry.sha256)  $($entry.path)" }
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'SHA256SUMS.txt'), ($inventory -join "`n")+"`n", [Text.UTF8Encoding]::new($false))
+}
 $sum=Get-Sha256 $package
 [IO.File]::WriteAllText($package+'.sha256',"$sum  $([IO.Path]::GetFileName($package))`n",[Text.UTF8Encoding]::new($false))
 Write-Output "ZIP portátil verificado: $package"

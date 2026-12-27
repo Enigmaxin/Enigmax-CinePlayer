@@ -24,18 +24,39 @@ local function cursor_publish(value)
 end
 local function cursor_remove() cursor_publish('') end
 local cursor_time, cursor_paint = -10, -10
-local native_cursor, cursor_timer
-local function cursor_draw(moved)
-    local stereo = projection == 'sbs' or projection == 'ou' or projection == 'framepack'
-    if not cursor_enabled or not stereo or mp.get_property_bool('idle-active',true) then
+local cursor_timer,expiry_timer
+local cursor_delay=2.5
+local native_mode
+local fullscreen=mp.get_property_bool('fullscreen',false)
+local cursor_idle=mp.get_property_bool('idle-active',true)
+local function expire_cursor()
+    expiry_timer=nil
+    local left=cursor_delay-(mp.get_time()-cursor_time)
+    if left>0 then
+        expiry_timer=mp.add_timeout(left,expire_cursor)
+    else
         cursor_remove()
-        if native_cursor then mp.set_property('cursor-autohide',native_cursor);native_cursor=nil end
-        return
     end
-    if not native_cursor then native_cursor=mp.get_property('cursor-autohide','1000');mp.set_property('cursor-autohide','always') end
+end
+local function cursor_draw(moved)
+    local stereo=projection=='sbs' or projection=='ou' or projection=='framepack'
+    local custom=cursor_enabled and stereo and not cursor_idle
+    local mode=custom and 'always' or (not cursor_idle and fullscreen and '2500' or 'no')
+    if mode~=native_mode then
+        mp.set_property('cursor-autohide',mode)
+        native_mode=mode
+    end
     local now=mp.get_time()
     if moved then cursor_time=now end
-    if now-cursor_time>2.5 then cursor_remove();return end
+    local left=cursor_delay-(now-cursor_time)
+    if not custom or left<=0 then
+        if expiry_timer then expiry_timer:kill();expiry_timer=nil end
+        if cursor_timer then cursor_timer:kill();cursor_timer=nil end
+        cursor_remove()
+        return
+    end
+    -- Recheck the latest movement at expiry without allocating a timer per move.
+    if not expiry_timer then expiry_timer=mp.add_timeout(left,expire_cursor) end
     if moved and now-cursor_paint<0.016 then
         if not cursor_timer then
             cursor_timer=mp.add_timeout(0.016-(now-cursor_paint),function()
@@ -86,9 +107,9 @@ end
 mp.register_script_message('stereo-cursor',function(value)cursor_enabled=value=='yes';cursor_draw(false)end)
 local health_timer=mp.add_periodic_timer(2,function()
     if not mp.get_property_bool('idle-active',true) then mp.set_property_number('user-data/enigmax-health',mp.get_time()) end
-    cursor_draw(false)
 end)
 health_timer:kill()
+mp.observe_property('fullscreen','bool',function(_,v) fullscreen=v==true;cursor_draw(false) end)
 local visible, dragging, pinned = false, false, false
 local hide_delay=0.45
 local popup_open = false
@@ -164,8 +185,11 @@ local function panel_areas(w,h)
         local left=floor((lw-span)/2)
         local base=floor(lh*64/100)+2*size
         local function shelf(x,y,ew,eh)
-            return {x+floor(left*ew/lw), y+floor((base-4*size)*eh/lh),
-                    x+math.ceil((left+span)*ew/lw), y+math.ceil(base*eh/lh)}
+            -- Match Viewport.projected_rect, including odd-sized eyes.
+            local px=x+floor(left*ew/lw+0.5)
+            local py=y+floor((base-4*size)*eh/lh+0.5)
+            return {px,py,px+math.max(1,floor(span*ew/lw+0.5)),
+                          py+math.max(1,floor(4*size*eh/lh+0.5))}
         end
         if projection=='sbs' then
             local split=floor(w/2)
@@ -230,10 +254,10 @@ local function areas()
         local bottom,top=panel_areas(w,h)
         mp.set_mouse_area(bottom[1],bottom[2],bottom[3],bottom[4],'enigmax_bottom')
         if top then
-            mp.set_mouse_area(top[1],top[2],top[3],top[4],'enigmax_top');mp.enable_key_bindings('enigmax_top')
+            mp.set_mouse_area(top[1],top[2],top[3],top[4],'enigmax_top');mp.enable_key_bindings('enigmax_top','allow-hide-cursor')
         else mp.disable_key_bindings('enigmax_top') end
     end
-    mp.enable_key_bindings('enigmax_bottom')
+    mp.enable_key_bindings('enigmax_bottom','allow-hide-cursor')
 end
 local function paint(force)
     if not visible or popup_open or choosing() then return end
@@ -260,15 +284,26 @@ local function show()
     if over_controls() then outside_since=nil else outside_since=outside_since or last_activity end
     if not visible then visible=true;previous='';areas();timer:resume();paint(true) end
 end
+local function cancel_drag()
+    if not dragging then return end
+    dragging=false
+    mp.commandv('script-message-to',target,'controls-input','cancel','-')
+    previous=''
+    areas()
+end
 local function input(kind)
+    if kind=='cancel' then cancel_drag();return end
     if popup_open then return end
     show()
     if not visible then return end
     local data=payload()
-    if not data then return end
+    if not data then
+        if kind=='up' then cancel_drag() end
+        return
+    end
     if kind=='down' then dragging=true;areas() end
     mp.commandv('script-message-to',target,'controls-input',kind,data)
-    if kind=='up' or kind=='cancel' then dragging=false;areas() end
+    if kind=='up' then dragging=false;areas() end
     last_activity=mp.get_time();previous=''
 end
 timer=mp.add_periodic_timer(0.1,function()
@@ -348,6 +383,9 @@ mp.set_key_bindings(disc_keys,'enigmax_disc','force')
 mp.disable_key_bindings('enigmax_disc')
 mp.observe_property('disc-menu-active','bool',function(_,value)
     disc_active=value==true;update_disc_bindings()
+    if disc_session and modal_target then
+        mp.commandv('script-message-to',modal_target,'popup-input','disc-state')
+    end
 end)
 mp.observe_property('user-data/enigmax-disc-session','native',function(_,value)
     disc_session=value=='yes'
@@ -464,7 +502,15 @@ end)
 for _,key in ipairs({'pause','duration'}) do
     mp.observe_property(key,'native',function() paint(false) end)
 end
-mp.observe_property('idle-active','bool',function(_,idle) if idle then health_timer:kill();cursor_draw(false);hide();mp.commandv('script-message-to',target,'idle-draw') else health_timer:resume();mp.commandv('overlay-remove',63);areas() end end)
+mp.observe_property('idle-active','bool',function(_,idle)
+    cursor_idle=idle
+    if idle then
+        health_timer:kill();cursor_time=-10;cursor_draw(false);hide()
+        mp.commandv('overlay-remove',63)
+    else
+        health_timer:resume();mp.commandv('overlay-remove',63);areas();cursor_draw(false)
+    end
+end)
 mp.observe_property('osd-dimensions','native',function()if choosing()then mp.commandv('script-message-to',target,'startup-draw')end end)
 mp.register_event('start-file',function() volume_until=0;volume_feedback=0;cursor_time=-10;cursor_remove();cancel_click();mouse_suppressed=false;hide();mp.commandv('overlay-remove',63) end)
 mp.register_event('file-loaded',function() areas();if pinned then show();paint(true) end end)
@@ -500,7 +546,7 @@ mp.register_script_message('experience',function(body)
         end
         mp.set_key_bindings(bindings,'enigmax_ux','force')
     end
-    if settings.shortcuts then mp.enable_key_bindings('enigmax_ux') else mp.disable_key_bindings('enigmax_ux') end
+    if settings.shortcuts then mp.enable_key_bindings('enigmax_ux','allow-hide-cursor') else mp.disable_key_bindings('enigmax_ux') end
     previous='';areas()
     if pinned then show();paint(true) elseif visible then timer:resume();paint(true) end
 end)
@@ -508,7 +554,10 @@ mp.observe_property('eof-reached','bool',function(_,v)if v then mp.commandv('scr
 mp.observe_property('user-data/enigmax-startup','native',function(_,value)
     startup_choice=value=='yes'
     if startup_choice then hide();mp.enable_key_bindings('enigmax_startup');mp.commandv('script-message-to',target,'startup-draw')
-    else mp.disable_key_bindings('enigmax_startup') end
+    else
+        mp.disable_key_bindings('enigmax_startup')
+        if pinned and value=='no' then show() end
+    end
     areas()
 end)
 mp.register_event('shutdown',function() hide() end)
@@ -539,7 +588,7 @@ mp.set_key_bindings({{'Ctrl+v',function()
     end
     if first then mp.set_property_number('sid',first) end
 end}},'enigmax_sub_toggle','force')
-mp.enable_key_bindings('enigmax_sub_toggle')
+mp.enable_key_bindings('enigmax_sub_toggle','allow-hide-cursor')
 
 -- Opt in per external SRT. A changed file must be stable for two samples.
 local watcher

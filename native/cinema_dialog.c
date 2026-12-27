@@ -165,7 +165,7 @@ static void layout(CineDialog *d) {
     int rows=d->portrait?5:2;
     int row_height=(d->height-top-footer-(rows-1)*gap)/rows;
     int content=d->height-top-margin-gap;
-    int upper=content*60/100,lower=content-upper,bottom=top+upper+gap;
+    int upper=content*54/100,lower=content-upper,bottom=top+upper+gap;
     for(int i=0;i<d->count;i++) {
         int x,y,w,h;
         if(d->portrait) {
@@ -173,8 +173,8 @@ static void layout(CineDialog *d) {
         } else if(!d->glasses) {
             // The first row contains the extra quick action for anaglyph.
             int extra=min(8,max(0,60-row_height));
-            h=row_height+(i<3?extra:-extra);w=cw;
-            x=i<3?margin+i*(cw+gap):(d->width-2*cw-gap)/2+(i-3)*(cw+gap);
+            h=row_height+(i<3?extra:-extra);w=i<3?cw:(d->width-2*margin-gap)/2;
+            x=margin+(i<3?i:i-3)*(w+gap);
             y=i<3?top:top+row_height+extra+gap;
         } else if(i<3) { x=margin+i*(cw+gap); y=top; w=cw; h=upper; }
         else { w=(d->width-2*margin-gap)/2; x=margin+(i-3)*(w+gap); y=bottom; h=lower; }
@@ -230,8 +230,9 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
     tint(dc,r,RGB(12,28,49),196);
     int pad=px(d,12);
     const CineChoice *c=&d->choices[index];
-    if(d->portrait) {
-        int split=min(w/2,h*2);
+    BOOL wide=!d->portrait && !d->glasses && index>=3 && w>=200 && h>=60;
+    if(d->portrait || wide) {
+        int split=wide?min(w*52/100,h*2):min(w/2,h*2);
         RECT photo={2,2,split,h-2};
         image(d,dc,photo,d->glasses?1:c->image);
         if(d->glasses){
@@ -239,10 +240,12 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
             icon(d,dc,(split-px(d,78))/2,(h-px(d,48))/2,2,index);
         }
         int note=(!d->glasses && index==4)?max(12,px(d,24)):0;
-        RECT title={split+pad,2,w-pad,h-note};
+        int ih=wide && h>=max(80,px(d,90))?px(d,32):0;
+        if(ih) icon(d,dc,(split+w-px(d,45))/2,max(4,(h-note-ih-px(d,26))/2),index,0);
+        RECT title={split+pad,ih+2,w-pad,h-note};
         text(dc,d->title_font,title,c->title,RGB(246,250,255),DT_CENTER|DT_SINGLELINE|DT_VCENTER);
         if(note){
-            RECT desc={split+pad,(h+px(d,24))/2,w-pad,h-2};
+            RECT desc={split+pad,(h+ih-note+px(d,26))/2,w-pad,h-2};
             text(dc,d->body_font,desc,c->description,RGB(188,213,230),DT_CENTER|DT_SINGLELINE);
         }
     } else if(!d->glasses) {
@@ -277,7 +280,7 @@ static void paint_card(CineDialog *d,DRAWITEMSTRUCT *di) {
         text(dc,d->title_font,title,c->title,RGB(243,248,254),DT_WORDBREAK|DT_CENTER);
     }
     BOOL focus=(di->itemState&(ODS_FOCUS|ODS_SELECTED))!=0;
-    HPEN pen=CreatePen(PS_SOLID,focus?max(2,px(d,3)):1,focus?RGB(95,203,255):RGB(57,92,124));
+    HPEN pen=CreatePen(PS_SOLID,focus?max(2,px(d,3)):1,focus?RGB(135,213,255):RGB(60,84,108));
     HGDIOBJ op=SelectObject(dc,pen),ob=SelectObject(dc,GetStockObject(NULL_BRUSH));
     RoundRect(dc,0,0,w,h,px(d,16),px(d,16)); SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(pen);
     BitBlt(di->hDC,0,0,w,h,dc,0,0,SRCCOPY);SelectObject(dc,old);DeleteObject(bmp);DeleteDC(dc);

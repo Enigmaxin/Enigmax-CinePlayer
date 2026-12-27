@@ -49,6 +49,7 @@ impl Snapshot {
 }
 pub struct Ux {
     pub private: bool,
+    saved_options: std::cell::RefCell<Value>,
     original: std::cell::RefCell<[Vec<Value>; 2]>,
     pub undo: Option<Snapshot>,
     recent: Vec<Value>,
@@ -70,6 +71,7 @@ impl Default for Ux {
     fn default() -> Self {
         Self {
             private: false,
+            saved_options: Default::default(),
             original: Default::default(),
             undo: None,
             recent: vec![],
@@ -109,10 +111,10 @@ impl Ux {
         let pos = history.get(key)?;
         (pos.duration > 0.).then_some((pos.seconds, pos.duration))
     }
-    pub fn markers(&self, path: &str, title: i32) -> Vec<f64> {
+    pub fn markers(&self, key: &str, title: i32) -> Vec<f64> {
         self.marks
             .iter()
-            .filter(|v| v["path"] == path && v["playlist"] == title)
+            .filter(|v| v["key"] == key && v["playlist"] == title)
             .filter_map(|v| v["seconds"].as_f64())
             .collect()
     }
@@ -145,6 +147,7 @@ fn write(
     path: &Path,
     v: &Value,
     original: &[Vec<Value>; 2],
+    saved_options: &Value,
     remove: Option<usize>,
 ) -> Result<(), String> {
     let parent = path.parent().ok_or("Ruta de configuración inválida")?;
@@ -152,6 +155,24 @@ fn write(
     let _lock = player::state_lock(parent)?;
     let mut v = v.clone();
     let previous = bounded(path);
+    // Saving a recent item must not write stale preferences over another window.
+    if previous["version"] == 1 {
+        for group in [
+            &["xr"][..],
+            &["large"],
+            &["pinned", "hide_ms", "hide_custom"],
+            &["shortcuts"],
+            &["keys"],
+        ] {
+            if group.iter().all(|&k| v[k] == saved_options[k]) {
+                for &k in group {
+                    if let Some(value) = previous.get(k) {
+                        v[k] = value.clone();
+                    }
+                }
+            }
+        }
+    }
     for (i, (field, cap)) in [("recent", 20), ("marks", 200)].into_iter().enumerate() {
         let mut rows = v[field].as_array().cloned().unwrap_or_default();
         // Only propagate our edits. Never resurrect rows removed by another session.
@@ -182,18 +203,26 @@ fn write(
         rows.truncate(cap);
         v[field] = json!(rows);
     }
-    while v.to_string().len() > 240 * 1024 {
-        if v["marks"].as_array().is_some_and(|r| !r.is_empty()) {
-            v["marks"].as_array_mut().unwrap().pop();
-        } else if v["recent"].as_array().is_some_and(|r| !r.is_empty()) {
-            v["recent"].as_array_mut().unwrap().pop();
-        } else {
+    let mut bytes = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+    if bytes.len() > 240 * 1024 {
+        let mut length = bytes.len();
+        for field in ["marks", "recent"] {
+            if let Some(rows) = v[field].as_array_mut() {
+                while length > 240 * 1024 {
+                    let Some(last) = rows.pop() else {
+                        break;
+                    };
+                    length -= last.to_string().len() + usize::from(!rows.is_empty());
+                }
+            }
+        }
+        bytes = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+        if bytes.len() > 240 * 1024 {
             return Err("Configuración demasiado grande".into());
         }
     }
     let mut f = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    f.write_all(v.to_string().as_bytes())
-        .map_err(|e| e.to_string())?;
+    f.write_all(&bytes).map_err(|e| e.to_string())?;
     f.as_file().sync_all().map_err(|e| e.to_string())?;
     windows::replace_file(f.path(), path)
 }
@@ -233,19 +262,47 @@ impl Ux {
                 .cloned()
                 .collect();
         }
+        u.saved_options.replace(u.options());
         u.original.replace([u.recent.clone(), u.marks.clone()]);
         u
     }
     fn save(&self, dir: &Path) -> Result<(), String> {
         self.persist(dir, None)
     }
+    fn options(&self) -> Value {
+        json!({"version":1,"hide_ms":self.hide_ms,"hide_custom":self.hide_custom,"large":self.large,"xr":self.xr,"pinned":self.pinned,"shortcuts":self.shortcuts,"keys":self.keys})
+    }
     fn persist(&self, dir: &Path, remove: Option<usize>) -> Result<(), String> {
+        self.persist_changes(dir, remove, &[])
+    }
+    fn persist_changes(
+        &self,
+        dir: &Path,
+        remove: Option<usize>,
+        explicit: &[&str],
+    ) -> Result<(), String> {
+        let options = self.options();
+        let mut data = options.clone();
+        data["recent"] = json!(self.recent);
+        data["marks"] = json!(self.marks);
+        let mut baseline = if self.saved_options.borrow().is_null() {
+            Self::default().options()
+        } else {
+            self.saved_options.borrow().clone()
+        };
+        // An explicit preset can reset a value even if it already looks
+        // selected in this window. Other fields still follow the latest file.
+        for &key in explicit {
+            baseline[key] = Value::Null;
+        }
         write(
             &dir.join("config/experience.json"),
-            &json!({"version":1,"hide_ms":self.hide_ms,"hide_custom":self.hide_custom,"large":self.large,"xr":self.xr,"pinned":self.pinned,"shortcuts":self.shortcuts,"keys":self.keys,"recent":self.recent,"marks":self.marks}),
+            &data,
             &self.original.borrow(),
+            &baseline,
             remove,
         )?;
+        self.saved_options.replace(options);
         self.original
             .replace([self.recent.clone(), self.marks.clone()]);
         Ok(())
@@ -862,6 +919,8 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             Ok(())
         }
         8580 => {
+            // A timer checkpoint may predate the change of privacy mode.
+            m.set("user-data/enigmax-checkpoint", "")?;
             s.ux.private = !s.ux.private;
             Ok(())
         }
@@ -1011,7 +1070,7 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
         8535 => {
             s.ux.xr = true;
             s.ux.configure(m)?;
-            s.ux.save(&s.dir)
+            s.ux.persist_changes(&s.dir, None, &["xr"])
         }
         8533 | 8534 => {
             s.ux.xr = false;
@@ -1023,7 +1082,7 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
                 crate::action(m, s, crate::Action::Id(7002))?;
             }
             s.ux.configure(m)?;
-            s.ux.save(&s.dir)
+            s.ux.persist_changes(&s.dir, None, &["xr", "large", "pinned"])
         }
         8530..=8532 | 8540..=8543 => {
             match id {
@@ -1037,7 +1096,15 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
                 }
             }
             s.ux.configure(m)?;
-            s.ux.save(&s.dir)
+            s.ux.persist_changes(
+                &s.dir,
+                None,
+                match id {
+                    8530 => &["large"],
+                    8532 => &["shortcuts"],
+                    _ => &["pinned"],
+                },
+            )
         }
         8590 => recovery(m, s),
         8569 => summary(m, s),
@@ -1389,7 +1456,8 @@ mod tests {
         }
         let v = Ux::load(d.path());
         assert_eq!(v.marks.len(), 2);
-        assert_eq!(v.markers("x.iso", 11), [42.0]);
+        assert_eq!(v.markers("iso", 11), [42.0]);
+        assert!(v.markers("replacement", 11).is_empty());
     }
     #[test]
     fn time_labels_handle_invalid_and_long_positions() {
@@ -1427,6 +1495,42 @@ mod tests {
             decode_keys(&json!(["F2", "F3", "F4", "F5"])).unwrap(),
             ["F2", "F3", "F4", "F5"].map(str::to_owned)
         );
+    }
+
+    #[test]
+    fn interleave_xr_and_visibility_changes_then_apply_explicit_preset() {
+        let d = tempfile::tempdir().unwrap();
+        let m = real_player(Path::new(env!("CARGO_MANIFEST_DIR")));
+        let mut a = State::new(d.path(), false);
+        let mut b = State::new(d.path(), false);
+        let mut c = State::new(d.path(), false);
+        action(&m, &mut a, 8535).unwrap();
+        action(&m, &mut b, 8531).unwrap();
+        let combined = Ux::load(d.path());
+        assert!(combined.xr && combined.pinned);
+        action(&m, &mut c, 8534).unwrap();
+        let reset = Ux::load(d.path());
+        assert!(!reset.xr && !reset.pinned && !reset.large && reset.hide_ms == 450);
+    }
+    #[test]
+    fn interleave_preferences_and_recents_without_rolling_back_other_window() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = Ux::load(d.path());
+        let mut b = Ux::load(d.path());
+        a.xr = true;
+        a.large = true;
+        a.save(d.path()).unwrap();
+        b.shortcuts = false;
+        b.recent
+            .push(json!({"path":"B.mkv","title":"B","updated":1}));
+        b.save(d.path()).unwrap();
+        let merged = Ux::load(d.path());
+        assert!(merged.xr && merged.large && !merged.shortcuts);
+        a.pinned = true;
+        a.save(d.path()).unwrap();
+        let merged = Ux::load(d.path());
+        assert!(merged.xr && merged.large && merged.pinned && !merged.shortcuts);
+        assert_eq!(merged.recent.len(), 1);
     }
     #[test]
     fn independent_instances_merge_recent_and_bookmarks_under_a_shared_lock() {
@@ -1658,6 +1762,19 @@ mod tests {
         loaded(&m, &mut s).unwrap();
         assert_eq!(s.ux.queue, [missing]);
         assert_eq!(Path::new(&s.source), Path::new(&good));
+    }
+
+    #[test]
+    fn seek_editor_roundtrips_all_six_digit_clock_values() {
+        for n in 0..=999999 {
+            let code = format!("{n:06}");
+            let value = entered_time(&code);
+            if n % 100 >= 60 || (n / 100) % 100 >= 60 {
+                assert!(value.is_none());
+            } else {
+                assert_eq!(time(value.unwrap()).replace(':', ""), code);
+            }
+        }
     }
     #[test]
     fn precise_time_editor_and_invalid_iso_open_keep_the_current_movie() {

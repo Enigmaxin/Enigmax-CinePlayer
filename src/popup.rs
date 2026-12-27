@@ -75,12 +75,17 @@ pub(crate) fn needs_eye_projection(projection: Projection) -> bool {
         Projection::Sbs | Projection::Ou | Projection::FramePack
     )
 }
-struct Guard<'a>(&'a Mpv);
+struct Guard<'a>(&'a Mpv, bool);
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
         let _ = self.0.set("user-data/enigmax-popup-state", "");
         for id in [59, 60] {
             let _ = self.0.command(&["overlay-remove", &id.to_string()]);
+        }
+        if self.1 {
+            let _ = self
+                .0
+                .command(&["script-message-to", &self.0.name(), "controls-invalidate"]);
         }
         let _ = self
             .0
@@ -95,7 +100,10 @@ struct Page {
 }
 impl Page {
     fn new(title: String, items: Vec<Entry>) -> Self {
-        let selected = items.iter().position(|e| e.enabled);
+        let selected = items
+            .iter()
+            .position(|e| e.enabled && e.checked)
+            .or_else(|| items.iter().position(|e| e.enabled));
         Self {
             title,
             items,
@@ -115,6 +123,33 @@ struct Geometry {
     visible: usize,
     font: i32,
 }
+impl Geometry {
+    fn fit_remote(&mut self, width: i32, available: i32, count: usize) {
+        self.rect.w = self.rect.w.min((width * 36 / 100).clamp(360, 820));
+        self.rect.x = (width - self.rect.w) / 2;
+        let room = available - self.header - 16;
+        if count == 0 || room < 25 {
+            return;
+        }
+        self.row = (room / count as i32).clamp(25, 74);
+        self.visible = ((room / self.row) as usize).min(count);
+        self.rect.h = self.header + self.visible as i32 * self.row + 8;
+        self.rect.y = (available - self.rect.h) / 2;
+        self.font = (self.row * 2 / 5).clamp(12, 26);
+    }
+    fn button(&self, id: u32, slot: usize) -> Rect {
+        if !(7430..=7432).contains(&id) {
+            return inline_button(self.rect.w, self.row, slot);
+        }
+        let pitch = (self.row * 3).min((self.rect.w - 20) / 3);
+        Rect {
+            x: (self.rect.w - pitch) / 2 + (slot as i32 - 1) * pitch + 2,
+            y: 2,
+            w: pitch - 4,
+            h: self.row - 4,
+        }
+    }
+}
 fn geometry(
     w: i32,
     h: i32,
@@ -123,15 +158,16 @@ fn geometry(
     xr: bool,
     large: bool,
 ) -> Result<Geometry, String> {
-    let l = Layout::presentation(w, h, false, large, xr, Projection::Sbs)
-        .ok_or("Tamaño del menú no válido")?;
+    if !(160..=8192).contains(&w) || !(100..=8192).contains(&h) {
+        return Err("Tamaño del menú no válido".into());
+    }
     let margin = (w / 80).clamp(8, 32);
     let width = if xr && !wide {
-        (w * 42 / 100).clamp(280, 1040)
+        (w * 48 / 100).clamp(320, 1120)
     } else if wide {
         (w * 2 / 3).clamp(400, 1000)
     } else {
-        (w / 3).clamp(240, 720)
+        (w * 2 / 5).clamp(320, 840)
     }
     .min(w - 2 * margin);
     let header = (h / 14).clamp(48, 64);
@@ -147,7 +183,12 @@ fn geometry(
     } else {
         row
     };
-    let available = l.panel_top();
+    let available = if xr {
+        h
+    } else {
+        h - Layout::transport_height(h, large)
+    };
+    let row = row.max(25).min((h - header - 8).max(1));
     let visible = ((available - header - 3 * margin) / row).max(1) as usize;
     let visible = visible.min(if wide { 28 } else { 12 }).min(count.max(1));
     let height = header + row * visible as i32 + 8;
@@ -161,7 +202,7 @@ fn geometry(
             y: if xr {
                 ((available - height) / 2).max(0)
             } else {
-                (h - l.panel - height - margin).max(0)
+                (available - height - margin).max(0)
             },
             w: width,
             h: height,
@@ -302,7 +343,7 @@ fn update_activation(
     Ok(None)
 }
 fn inline_button(width: i32, row: i32, slot: usize) -> Rect {
-    let button = (row + 6).clamp(24, 44);
+    let button = (row + 6).clamp(24, 44).min(((width - 90) / 3 - 6).max(12));
     Rect {
         x: width - 12 - (3 - slot as i32) * (button + 6),
         y: 2,
@@ -327,7 +368,14 @@ fn show_sized(
     let selected_subtitle = m.get("sid");
     let mut input = m.popup_client()?;
     let name = input.name();
-    let _guard = Guard(m);
+    let xr = xr_active(m);
+    let _guard = Guard(m, xr);
+    if xr {
+        // Remove only the transport planes, preserving playback and subtitle placement.
+        for id in ["61", "62"] {
+            m.command(&["overlay-remove", id])?;
+        }
+    }
     m.command(&[
         "script-message-to",
         "enigmax_controls",
@@ -361,9 +409,19 @@ fn show_sized(
         })
     });
     let mut canvas: Option<Canvas> = None;
-    let xr = xr_active(m);
+
     let theatre = m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes");
-    let mut canvas_size = (0, 0);
+    let mut canvas_size = (0, 0, 0);
+    let disc = anchor == Some(cineplayer_core::control_layout::Button::DiscMenu);
+    let mut pad_hover = None;
+    if disc {
+        let page = &mut pages[0];
+        page.selected = page
+            .items
+            .iter()
+            .position(|e| e.enabled && e.id == 7431)
+            .or_else(|| page.items.iter().position(|e| e.id == 7404));
+    }
     let diagnostics = pages[0].items.get(2).is_some_and(|e| e.id == 8585);
     let mut last_update = std::time::Instant::now();
     let mut dirty = true;
@@ -388,7 +446,7 @@ fn show_sized(
         let view = Viewport::for_controls(w, h, mode, xr)
             .ok_or("La superficie del menú no está disponible")?;
         let depth = pages.len();
-        let panel_back = wide && live.is_some();
+        let panel_back = wide && live.is_some() && !disc;
         let page = pages.last_mut().ok_or("Menú vacío")?;
         if diagnostics && !mouse_down && last_update.elapsed().as_secs() >= 1 {
             page.items.truncate(3);
@@ -397,14 +455,7 @@ fn show_sized(
             last_update = std::time::Instant::now();
             dirty = true;
         }
-        let mut g = geometry(
-            view.width,
-            view.height,
-            page.items.len(),
-            wide,
-            xr,
-            xr && theatre,
-        )?;
+        let mut g = geometry(view.width, view.height, page.items.len(), wide, xr, theatre)?;
         // Adjustment panels keep the existing menu column and opener anchor;
         // only their row spacing is compact. Information windows are unchanged.
         if wide && live.is_some() {
@@ -414,7 +465,7 @@ fn show_sized(
                 page.items.len(),
                 false,
                 xr,
-                xr && theatre,
+                theatre,
             )?;
             g.rect.x = existing.rect.x;
             g.rect.w = existing.rect.w;
@@ -432,12 +483,25 @@ fn show_sized(
             g.rect.x = g.rect.x.clamp(margin, w - g.rect.w - margin);
             g.font = (g.font + 3).min(g.row - 5);
         }
+        if disc {
+            let available = if xr {
+                view.height
+            } else {
+                view.height - Layout::transport_height(view.height, theatre)
+            };
+            g.fit_remote(view.width, available, page.items.len());
+        }
         let back_width = (g.rect.w / 4).clamp(58, 144);
+        if let Some(selected) = page.selected
+            && (selected < page.offset || selected >= page.offset + g.visible)
+        {
+            page.offset = selected.saturating_sub(g.visible / 2);
+        }
         page.offset = page.offset.min(page.items.len().saturating_sub(g.visible));
         if dirty {
-            if canvas_size != (g.rect.w, g.rect.h) {
+            if canvas_size != (g.rect.w, g.rect.h, g.font) {
                 canvas = Some(Canvas::with_font(g.rect.w, g.rect.h, g.font)?);
-                canvas_size = (g.rect.w, g.rect.h);
+                canvas_size = (g.rect.w, g.rect.h, g.font);
             }
             let c = canvas.as_mut().ok_or("Falta el lienzo del menú")?;
             c.rounded(
@@ -448,7 +512,7 @@ fn show_sized(
                     h: g.rect.h,
                 },
                 8,
-                [39, 23, 10, 255],
+                [33, 20, 11, 255],
             );
             let can_back = depth > 1 || panel_back;
             if can_back {
@@ -460,26 +524,25 @@ fn show_sized(
                         h: g.header - 10,
                     },
                     6,
-                    [115, 64, 21, 255],
+                    crate::controls::FOCUS,
                 );
-                c.text_clipped(
-                    19,
-                    (g.header - g.font) / 2,
-                    back_width - 25,
-                    g.header,
-                    "‹  Volver",
+                c.centered(
+                    Rect {
+                        x: 9,
+                        y: 5,
+                        w: back_width - 18,
+                        h: g.header - 10,
+                    },
+                    &crate::i18n::tr("‹  Volver"),
                 );
             }
-            c.text_clipped(
-                if can_back { back_width + 8 } else { 14 },
-                8,
-                g.rect.w - 60 - if can_back { back_width } else { 0 },
-                g.header - 8,
-                &format!(
-                    "{}{}",
-                    "",
-                    page.title.split('\t').next().unwrap_or_default()
-                ),
+            let left = if can_back { back_width + 8 } else { 14 };
+            c.menu_label(
+                left,
+                2,
+                g.rect.w - 44 - left,
+                g.header - 7,
+                page.title.split('\t').next().unwrap_or_default(),
             );
             c.rounded(
                 Rect {
@@ -489,9 +552,17 @@ fn show_sized(
                     h: (g.header - 10).max(18),
                 },
                 5,
-                [59, 45, 107, 255],
+                [88, 55, 37, 255],
             );
-            c.text(g.rect.w - 26, 8, "×");
+            c.centered(
+                Rect {
+                    x: g.rect.w - 36,
+                    y: 5,
+                    w: 30,
+                    h: g.header - 10,
+                },
+                "×",
+            );
             c.rect(
                 Rect {
                     x: 8,
@@ -542,11 +613,11 @@ fn show_sized(
                             h: 22,
                         },
                         5,
-                        [255, 186, 79, 255],
+                        crate::controls::ICE,
                     );
                     continue;
                 }
-                if item.emphasized {
+                if (item.emphasized || item.checked) && page.selected != Some(index) {
                     c.rounded(
                         Rect {
                             x: 5,
@@ -557,14 +628,14 @@ fn show_sized(
                         5,
                         [98, 56, 19, 255],
                     );
-                    c.rect(
+                    c.color_rect(
                         Rect {
-                            x: 8,
+                            x: 5,
                             y: y + 4,
                             w: 3,
                             h: g.row - 10,
                         },
-                        180,
+                        crate::controls::ICE,
                     );
                 }
                 if item.id == 1231 {
@@ -579,7 +650,8 @@ fn show_sized(
                         [121, 71, 22, 255],
                     );
                 }
-                if page.selected == Some(index) && item.enabled {
+                let pad = (7430..=7432).contains(&item.id);
+                if page.selected == Some(index) && item.enabled && !pad {
                     c.rounded(
                         Rect {
                             x: 5,
@@ -588,7 +660,7 @@ fn show_sized(
                             h: g.row - 2,
                         },
                         5,
-                        [151, 81, 23, 255],
+                        crate::controls::FOCUS,
                     );
                 }
                 let mut lines = item.label.split('\n');
@@ -640,7 +712,15 @@ fn show_sized(
                                 );
                             }
                         }
-                        1221 => c.text_clipped(31, cy - g.font / 2, 26, g.row, "↕"),
+                        1221 => c.centered(
+                            Rect {
+                                x: 31,
+                                y,
+                                w: 26,
+                                h: g.row,
+                            },
+                            "↕",
+                        ),
                         id => {
                             for (x, color) in [(31, [66, 65, 245, 255]), (44, [247, 196, 45, 255])]
                             {
@@ -659,42 +739,68 @@ fn show_sized(
                         }
                     }
                 }
-                let text_x = if item.swatch.is_some() || icon {
+                let track_row = second.is_some()
+                    && item.controls.is_none()
+                    && item.children.is_empty()
+                    && !icon
+                    && item.swatch.is_none();
+                let text_x = if track_row {
+                    16
+                } else if item.swatch.is_some() || icon {
                     62
                 } else {
                     28
                 };
                 let text_end = if item.controls.is_some() {
                     inline_button(g.rect.w, g.row, 0).x - 8
+                } else if track_row {
+                    g.rect.w - 42
                 } else {
                     g.rect.w - 30
                 };
-                c.text_clipped(
-                    text_x,
-                    y + if second.is_some() {
-                        if xr { 1 } else { 5 }
-                    } else {
-                        (g.row - g.font) / 2
-                    },
-                    (text_end - text_x).max(1),
-                    if second.is_some() {
-                        g.row / 2
-                    } else {
-                        g.row - (g.row - g.font) / 2
-                    },
-                    &label.chars().take(160).collect::<String>(),
-                );
-                if let Some(second) = second {
-                    c.text_clipped(
+                if !pad {
+                    c.menu_label(
                         text_x,
-                        y + g.row / 2,
-                        g.rect.w - text_x - 32,
-                        g.row / 2,
-                        &second.chars().take(96).collect::<String>(),
+                        y,
+                        (text_end - text_x).max(1),
+                        if second.is_some() {
+                            g.row / 2
+                        } else {
+                            g.row - 1
+                        },
+                        &label.chars().take(160).collect::<String>(),
                     );
+                    if let Some(second) = second {
+                        c.secondary_text(
+                            text_x,
+                            y + g.row / 2,
+                            (text_end - text_x - 2).max(1),
+                            g.row / 2,
+                            &second.chars().take(96).collect::<String>(),
+                        );
+                    }
                 }
                 if item.checked {
-                    c.text(8, y + 5, "✓");
+                    if page.selected == Some(index) {
+                        c.color_rect(
+                            Rect {
+                                x: 5,
+                                y: y + 4,
+                                w: 3,
+                                h: g.row - 10,
+                            },
+                            crate::controls::ICE,
+                        );
+                    }
+                    c.centered(
+                        Rect {
+                            x: if track_row { g.rect.w - 34 } else { 9 },
+                            y,
+                            w: 18,
+                            h: g.row - 1,
+                        },
+                        "✓",
+                    );
                 }
                 if let Some([red, green, blue]) = item.swatch {
                     c.rounded(
@@ -716,32 +822,60 @@ fn show_sized(
                         {
                             continue;
                         }
-                        let mut rect = inline_button(g.rect.w, g.row, slot);
+                        let mut rect = g.button(item.id, slot);
                         rect.y += y;
                         c.rounded(
                             rect,
                             4,
                             if action.is_some() {
-                                [66, 60, 52, 255]
+                                if pad
+                                    && (pad_hover == *action
+                                        || (pad_hover.is_none()
+                                            && page.selected == Some(index)
+                                            && slot == 1))
+                                {
+                                    [178, 100, 24, 255]
+                                } else if item.id == 7431 && slot == 1 {
+                                    [149, 91, 36, 255]
+                                } else {
+                                    [88, 58, 32, 255]
+                                }
                             } else {
-                                [40, 38, 34, 255]
+                                [50, 39, 26, 255]
                             },
                         );
-                        c.text_clipped(
-                            rect.x + 7,
-                            rect.y + (rect.h - g.font) / 2,
-                            rect.w - 10,
-                            rect.h,
-                            item.control_labels.unwrap_or(["−", "+", "↺"])[slot],
+                        c.centered(
+                            rect,
+                            &crate::i18n::tr(item.control_labels.unwrap_or(["−", "+", "↺"])[slot]),
                         );
                     }
                 }
                 if !item.children.is_empty() {
-                    c.text(g.rect.w - 23, y + 5, "›");
+                    c.centered(
+                        Rect {
+                            x: g.rect.w - 30,
+                            y,
+                            w: 24,
+                            h: g.row - 1,
+                        },
+                        "›",
+                    );
                 }
             }
             if page.items.len() > g.visible {
-                c.text(g.rect.w / 2 - 10, g.rect.h - g.font, "⋮");
+                let track = g.row * g.visible as i32;
+                let thumb = (track * g.visible as i32 / page.items.len() as i32).max(6);
+                let top =
+                    (track - thumb) * page.offset as i32 / (page.items.len() - g.visible) as i32;
+                c.color_rect(
+                    Rect {
+                        x: g.rect.w - 5,
+                        y: g.header + top,
+                        w: 3,
+                        h: thumb,
+                    },
+                    crate::controls::ICE,
+                );
             }
             let source = c.pixels();
             for (i, plane) in view.project(g.rect, source).iter().enumerate() {
@@ -768,8 +902,9 @@ fn show_sized(
             }
         }
         if m.get("path") != source
-            || track_identity(m) != tracks
-            || (live.is_some() && m.get("sid") != selected_subtitle)
+            || (!disc
+                && (track_identity(m) != tracks
+                    || (live.is_some() && m.get("sid") != selected_subtitle)))
         {
             return Ok(0);
         }
@@ -783,6 +918,22 @@ fn show_sized(
             continue;
         }
         let kind = args.get(1).map(String::as_str).unwrap_or_default();
+        if disc && matches!(kind, "disc-state" | "resize") {
+            let active = crate::disc_menu::menu_active(m);
+            if pages[0].items.first().is_some_and(|e| e.enabled != active) {
+                pages[0].items = crate::disc_menu::remote_entries(active);
+                pages[0].selected = pages[0]
+                    .items
+                    .iter()
+                    .position(|e| e.id == if active { 7431 } else { 7404 });
+                pad_hover = None;
+                mouse_down = false;
+                dirty = true;
+            }
+            if kind == "disc-state" {
+                continue;
+            }
+        }
         if kind == "move" {
             crate::controls::Controls::cursor(
                 m,
@@ -814,6 +965,36 @@ fn show_sized(
                 dirty = true;
             } else {
                 return Ok(if panel_back { BACK } else { 0 });
+            }
+            continue;
+        }
+        if disc
+            && matches!(kind, "left" | "right" | "enter")
+            && let Some(entry) = pages
+                .last()
+                .and_then(|p| p.selected.and_then(|i| p.items.get(i)))
+            && (7430..=7432).contains(&entry.id)
+            && let Some(buttons) = entry.controls
+        {
+            let slot = match kind {
+                "left" => 0,
+                "right" => 2,
+                _ => 1,
+            };
+            let action = if kind == "enter" {
+                pad_hover
+                    .filter(|id| buttons.contains(&Some(*id)))
+                    .or(buttons[1])
+                    .or(buttons[2])
+            } else {
+                buttons[slot]
+            };
+            if let Some(id) = action {
+                if let Some(done) = finish_activation(&mut pages, id, &mut live)? {
+                    return Ok(done);
+                }
+                pad_hover = Some(id);
+                dirty = true;
             }
             continue;
         }
@@ -876,6 +1057,7 @@ fn show_sized(
             continue;
         }
         if matches!(kind, "previous" | "next") {
+            pad_hover = None;
             let reverse = kind == "previous";
             let n = page.items.len();
             let mut index = page.selected.unwrap_or(if reverse { 0 } else { n - 1 });
@@ -927,7 +1109,7 @@ fn show_sized(
             dirty = true;
             continue;
         }
-        let point = view.point(values[2], values[3]);
+        let point = view.panel_point(g.rect, values[2], values[3]);
         let index = point.and_then(|(x, y)| {
             if !g.rect.contains(x, y) || y < (g.rect.y + g.header) as f64 {
                 return None;
@@ -998,6 +1180,26 @@ fn show_sized(
             }
             continue;
         }
+        if disc && kind == "move" {
+            let hovered = index.and_then(|i| {
+                let item = &page.items[i];
+                let (x, y) = point?;
+                let buttons = item.controls?;
+                buttons.into_iter().enumerate().find_map(|(slot, id)| {
+                    let r = g.button(item.id, slot);
+                    r.contains(
+                        x - g.rect.x as f64,
+                        y - (g.rect.y + g.header + (i - page.offset) as i32 * g.row) as f64,
+                    )
+                    .then_some(id)
+                    .flatten()
+                })
+            });
+            if pad_hover != hovered {
+                pad_hover = hovered;
+                dirty = true;
+            }
+        }
         if kind == "move" && page.selected != index {
             page.selected = index;
             dirty = true;
@@ -1018,7 +1220,7 @@ fn show_sized(
                     point
                         .and_then(|(x, y)| {
                             buttons.iter().enumerate().find_map(|(slot, id)| {
-                                let mut r = inline_button(g.rect.w, g.row, slot);
+                                let mut r = g.button(pages.last().unwrap().items[index].id, slot);
                                 r.x += g.rect.x;
                                 r.y += g.rect.y
                                     + g.header
@@ -1055,7 +1257,8 @@ fn show_sized(
                         return Ok(BACK);
                     }
                 } else {
-                    if !g.rect.contains(x, y)
+                    if !xr
+                        && !g.rect.contains(x, y)
                         && let Some(hit) =
                             toolbar_layout(m, w, h).and_then(|l| l.hit(mode, values[2], values[3]))
                         && Some(hit) != opener
@@ -1106,6 +1309,353 @@ fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn menu_bounds_and_targets_across_screens_and_projections() {
+        let mut cases = 0;
+        for (w, h) in [
+            (160, 100),
+            (240, 135),
+            (320, 180),
+            (480, 270),
+            (640, 360),
+            (800, 600),
+            (961, 541),
+            (1080, 1920),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (1920, 2160),
+            (1920, 2205),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 1080),
+            (3840, 2160),
+            (7680, 4320),
+            (8192, 8192),
+        ] {
+            for mode in [
+                Projection::Mono,
+                Projection::Anaglyph,
+                Projection::Sbs,
+                Projection::Ou,
+                Projection::FramePack,
+            ] {
+                for xr in [false, true] {
+                    let view = Viewport::for_controls(w, h, mode, xr).unwrap();
+                    for large in [false, true] {
+                        for wide in [false, true] {
+                            for count in [1, 2, 5, 12, 25, 100, 1000] {
+                                let g = geometry(view.width, view.height, count, wide, xr, large)
+                                    .unwrap();
+                                let r = g.rect;
+                                assert!(
+                                    r.x >= 0
+                                        && r.y >= 0
+                                        && r.x + r.w <= view.width
+                                        && r.y + r.h <= view.height,
+                                    "{w}x{h} {mode:?} {r:?}"
+                                );
+                                assert!(
+                                    g.visible >= 1
+                                        && g.visible <= count
+                                        && g.header + g.visible as i32 * g.row <= r.h
+                                );
+                                assert!(inline_button(r.w, g.row, 0).x >= 40);
+                                for i in [0, g.visible - 1] {
+                                    let x = r.x + r.w / 2;
+                                    let y = r.y + g.header + i as i32 * g.row + g.row / 2;
+                                    for eye in view.eyes() {
+                                        let px = eye.x as f64
+                                            + (x as f64 * eye.w as f64 / view.width as f64).round();
+                                        let py = eye.y as f64
+                                            + (y as f64 * eye.h as f64 / view.height as f64)
+                                                .round();
+                                        let (u, v) = view.point(px, py).unwrap();
+                                        assert!(r.contains(u, v));
+                                        assert_eq!((v as i32 - r.y - g.header) / g.row, i as i32);
+                                    }
+                                }
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 5320);
+    }
+    #[test]
+    fn visual_large_language_panel_keeps_last_checked_item_above_transport() {
+        for h in (256..2161).step_by(13) {
+            for w in [365, 823, 1381, 2049, 3801] {
+                for large in [false, true] {
+                    let top = Layout::with_preferences(w, h, true, large)
+                        .unwrap()
+                        .panel_top();
+                    let panel = geometry(w, h, 147, false, false, large).unwrap();
+                    assert!(panel.rect.y + panel.rect.h <= top);
+                    assert!(panel.rect.x + panel.rect.w <= w);
+                }
+            }
+        }
+        let mut rows: Vec<_> = (0..147)
+            .map(|id| Entry::action(id, format!("Item {id}")))
+            .collect();
+        rows[0].enabled = false;
+        rows[0].checked = true;
+        rows[146].checked = true;
+        assert_eq!(Page::new(String::new(), rows).selected, Some(146));
+    }
+    #[test]
+    fn remote_keyboard_and_pointer_grid_agree_in_short_windows() {
+        let entries = crate::disc_menu::remote_entries(true);
+        let mut tested = 0;
+        for w in [160, 241, 319, 479, 641, 801, 1365, 1919, 3840, 8192] {
+            for h in [100, 147, 217, 301, 359, 449, 721, 1079, 2160] {
+                for xr in [false, true] {
+                    for large in [false, true] {
+                        let mut g = geometry(w, h, entries.len(), true, xr, large).unwrap();
+                        let available = if xr {
+                            h
+                        } else {
+                            h - Layout::transport_height(h, large)
+                        };
+                        g.fit_remote(w, available, entries.len());
+                        assert!(
+                            (g.rect.x * 2 + g.rect.w - w).abs() <= 1
+                                && g.rect.y >= 0
+                                && g.rect.y + g.rect.h <= h
+                        );
+                        for e in &entries[..3] {
+                            for (slot, id) in e.controls.unwrap().into_iter().enumerate() {
+                                if id.is_none() {
+                                    continue;
+                                }
+                                let r = g.button(e.id, slot);
+                                assert!(
+                                    r.w > 0
+                                        && r.h > 0
+                                        && r.x >= 0
+                                        && r.x + r.w <= g.rect.w
+                                        && r.y + r.h <= g.row
+                                );
+                                let x = (r.x + r.w / 2) as f64;
+                                let y = (r.y + r.h / 2) as f64;
+                                assert_eq!(
+                                    (0..3)
+                                        .filter(|i| g.button(e.id, *i).contains(x, y))
+                                        .collect::<Vec<_>>(),
+                                    [slot]
+                                );
+                                tested += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(tested, 2520);
+    }
+    #[test]
+    fn visual_remote_hit_targets_are_disjoint_at_odd_sizes() {
+        let mut cases = 0;
+        for width in (161..=4097).step_by(67) {
+            for height in [101, 205, 313, 535, 719, 1081, 2205] {
+                for xr in [false, true] {
+                    let mut g = geometry(width, height, 5, true, xr, true).unwrap();
+                    g.fit_remote(width, height, 5);
+                    assert!(g.rect.y >= 0 && g.rect.y + g.rect.h <= height);
+                    let keys = [0, 1, 2].map(|i| g.button(7431, i));
+                    assert!(keys[0].x > 0 && keys[2].x + keys[2].w < g.rect.w);
+                    for pair in keys.windows(2) {
+                        assert!(pair[0].x + pair[0].w < pair[1].x);
+                    }
+                    for id in [7430, 7431, 7432] {
+                        let k = g.button(id, 1);
+                        assert!((k.x * 2 + k.w - g.rect.w).abs() <= 1 && k.y + k.h <= g.row);
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        println!("{cases} remote layouts");
+    }
+    #[test]
+    #[ignore = "Uses a generated chapter fixture and a real GPU window"]
+    fn visual_resize_open_ou_menu_preserves_checked_row_and_focus() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dest = std::path::PathBuf::from(std::env::var_os("ENIGMAX_VISUAL_DIR").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        configure(&m, true, root).unwrap();
+        m.option("pause", "yes").unwrap();
+        m.option("geometry", "1113x625").unwrap();
+        m.init().unwrap();
+        let mut controls = Controls::default();
+        wait_message(&mut m, "controls-ready");
+        controls.ready();
+        let mut state = State::new(temp.path(), true);
+        state.prefs.layout = StereoLayout::HalfOu;
+        state.prefs.output = Output::Original;
+        player::load(
+            &m,
+            &mut state,
+            dest.join("vertical.mkv").to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while m.wait(0.02).id != 8 {
+            assert!(Instant::now() < deadline);
+        }
+        state.pending_load = false;
+        state.display_title = "Horizonte".into();
+        player::apply(&m, &mut state).unwrap();
+        state.ux.xr = true;
+        state.ux.configure(&m).unwrap();
+        controls.sync(&m, &state).unwrap();
+        assert_eq!(projection(&m), Projection::Ou);
+        m.set("user-data/enigmax-resize-output", dest.to_str().unwrap())
+            .unwrap();
+        m.command(&[
+            "load-script",
+            root.join("verificacion/tests/resize_visual.lua")
+                .to_str()
+                .unwrap(),
+        ])
+        .unwrap();
+        wait_message(&mut m, "resize-ready");
+        let mut parent = Entry::action(700, "Config".into());
+        parent.children = (0..179)
+            .map(|i| {
+                let mut item = Entry::action(10000 + i, format!("Track {}\nE-AC-3 · 5.1", i + 1));
+                item.checked = i == 114;
+                item
+            })
+            .collect();
+        let before = m.get("time-pos");
+        let result = show(&m, "Audio", vec![parent]).unwrap();
+        println!(
+            "resize result {result}: {:?}",
+            m.user_data("user-data/enigmax-resize-trace")
+        );
+        assert_eq!(result, 10115);
+        assert_eq!(m.get("time-pos"), before);
+        assert_eq!(m.get("pause").as_deref(), Some("yes"));
+        assert_eq!(
+            m.user_data("user-data/enigmax-popup-state").as_deref(),
+            Some("")
+        );
+    }
+    #[test]
+    #[ignore = "Uses a generated chapter fixture and a real GPU window"]
+    fn visual_paused_xr_replaces_then_restores_the_same_transport() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dest = std::path::PathBuf::from(std::env::var_os("ENIGMAX_VISUAL_DIR").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        configure(&m, true, root).unwrap();
+        m.option("pause", "yes").unwrap();
+        m.option("geometry", "1113x625").unwrap();
+        m.init().unwrap();
+        let mut controls = Controls::default();
+        wait_message(&mut m, "controls-ready");
+        controls.ready();
+        let mut state = State::new(temp.path(), true);
+        state.prefs.layout = StereoLayout::FullSbs;
+        state.prefs.output = Output::Original;
+        player::load(
+            &m,
+            &mut state,
+            dest.join("chapters.mkv").to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while m.wait(0.02).id != 8 {
+            assert!(Instant::now() < deadline);
+        }
+        state.pending_load = false;
+        state.display_title = "Horizonte".into();
+        player::apply(&m, &mut state).unwrap();
+        m.command(&[
+            "load-script",
+            root.join("verificacion/tests/stereo_popup.lua")
+                .to_str()
+                .unwrap(),
+        ])
+        .unwrap();
+        wait_message(&mut m, "popup-qa-ready");
+        assert_eq!(crate::chapter_entries(&m).len(), 39);
+        let snap = |name: &str| {
+            std::thread::sleep(Duration::from_millis(170));
+            m.command(&[
+                "screenshot-to-file",
+                dest.join(format!("{name}.png")).to_str().unwrap(),
+                "window",
+            ])
+            .unwrap();
+        };
+        let (w, h) = dimensions(&m);
+        let body = |t: &str| format!("{w}|{h}|-1|-1|{t}|60|45|1|0");
+        controls.sync(&m, &state).unwrap();
+        for (t, name) in [
+            ("0.100", "first"),
+            ("0.350", "second"),
+            ("0.351", "stable"),
+            ("0.100", "reverse"),
+        ] {
+            controls.draw(&m, &body(t)).unwrap();
+            snap(name);
+        }
+
+        for (eye, output) in [
+            (0, Output::Original),
+            (1, Output::Original),
+            (0, Output::Left),
+            (0, Output::Anaglyph),
+        ] {
+            state.prefs.output = output;
+            player::apply(&m, &mut state).unwrap();
+            state.ux.xr = true;
+            state.ux.configure(&m).unwrap();
+            controls.sync(&m, &state).unwrap();
+            let label = format!("{}-{eye}", projection(&m).code());
+            let frame = body("0.350");
+            controls.draw(&m, &frame).unwrap();
+            std::thread::sleep(Duration::from_millis(160));
+            m.command(&[
+                "screenshot-to-file",
+                dest.join(format!("{label}-before.png")).to_str().unwrap(),
+                "window",
+            ])
+            .unwrap();
+            let prior = m.get("time-pos");
+            m.set("user-data/enigmax-popup-test",&serde_json::json!({"sequence":[9701,9702],"capture":dest.join(format!("{label}-menu.png")),"eye":eye,"delay":0.18}).to_string()).unwrap();
+            let mut parent = Entry::action(9701, "Idioma".into());
+            parent.children = (0..60)
+                .map(|i| {
+                    let mut e =
+                        Entry::action(9702 + i, format!("Track {}\nDTS-HD MA · 7.1", i + 1));
+                    e.checked = i == 4;
+                    e
+                })
+                .collect();
+            assert_eq!(show(&m, "Audio", vec![parent]).unwrap(), 9702);
+            wait_message(&mut m, "controls-invalidate");
+            controls.invalidate_panel();
+            controls.draw(&m, &frame).unwrap();
+            std::thread::sleep(Duration::from_millis(160));
+            m.command(&[
+                "screenshot-to-file",
+                dest.join(format!("{label}-after.png")).to_str().unwrap(),
+                "window",
+            ])
+            .unwrap();
+            assert_eq!(m.get("time-pos"), prior);
+            assert_eq!(m.get("pause").as_deref(), Some("yes"));
+        }
+    }
     #[test]
     fn persistent_panel_exit_is_committed_before_the_caller_changes_session() {
         let mut pages = vec![Page::new(
@@ -1185,16 +1735,15 @@ mod tests {
         }
     }
     #[test]
-    fn xr_pages_stay_centered_and_clear_of_transport() {
+    fn xr_pages_replace_transport_at_the_center_of_each_eye() {
         for w in [640, 960, 1920, 3840] {
             let h = w * 9 / 16;
             for large in [false, true] {
-                let l = Layout::presentation(w, h, true, large, true, Projection::Sbs).unwrap();
                 for wide in [false, true] {
                     for n in [1, 4, 12, 100] {
                         let g = geometry(w, h, n, wide, true, large).unwrap();
                         assert!((2 * g.rect.x + g.rect.w - w).abs() <= 1);
-                        assert!(g.rect.y + g.rect.h <= l.panel_top());
+                        assert!((2 * g.rect.y + g.rect.h - h).abs() <= 1);
                     }
                 }
             }

@@ -1613,8 +1613,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ======================================================================
-serde_json 1.0.154
-https://crates.io/crates/serde_json/1.0.154
+serde_json 1.0.157
+https://crates.io/crates/serde_json/1.0.157
 
 --- LICENSE-APACHE ---
                               Apache License

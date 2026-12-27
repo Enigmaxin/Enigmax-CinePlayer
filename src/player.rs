@@ -78,6 +78,7 @@ pub struct State {
     history_asked: bool,
     recent_choice: Option<(String, bool)>,
     history_last: Option<cineplayer_core::history::Position>,
+    pending_position: Option<u64>,
     history_flushed: std::time::Instant,
     last_remembered: bool,
     resume_requested: bool,
@@ -316,6 +317,7 @@ impl State {
             history_asked: false,
             recent_choice: None,
             history_last: None,
+            pending_position: None,
             history_flushed: std::time::Instant::now(),
             last_remembered: false,
             resume_requested: false,
@@ -358,6 +360,7 @@ impl State {
         self.history_asked = false;
         self.recent_choice = None;
         self.history_last = None;
+        self.pending_position = None;
         // A position saved for an internal transport reload belongs to that
         // opening only. A new drop/open must not inherit its pending seek.
         self.resume = None;
@@ -455,6 +458,16 @@ impl Drop for State {
 }
 fn value(s: &str) -> String {
     format!("%{}%{}", s.len(), s)
+}
+// loadfile parses the outer byte length first, then mpv's Windows path list.
+fn file_list(files: &[String]) -> String {
+    value(
+        &files
+            .iter()
+            .map(|p| p.replace(';', r"\;"))
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
 }
 fn wants_mvc(m: &Mpv, s: &State) -> bool {
     let paired = if s.titles.is_empty() {
@@ -702,12 +715,6 @@ fn load_checked(
         // when gpu/gpu-next recreates the window. This never resizes video frames.
         m.set("geometry", &windows::movie_geometry(crate::owner(m))?)?;
     }
-    let sub_files = s.external_subs.clone();
-    let subs = if sub_files.is_empty() {
-        String::new()
-    } else {
-        format!(",sub-files={}", value(&sub_files.join(";")))
-    };
     if !same_source {
         s.zoom = Default::default();
         s.zoom_pan = [0.; 2];
@@ -756,7 +763,11 @@ fn load_checked(
         } else {
             path
         };
-        let mut file_options = subs.trim_start_matches(',').to_owned();
+        let mut file_options = if s.external_subs.is_empty() {
+            String::new()
+        } else {
+            format!("sub-files={}", file_list(&s.external_subs))
+        };
         if disc && !native_menu {
             // Some Blu-ray access points resume decoding after the requested
             // PTS. A bounded preroll supplies earlier packets for exact seeks;
@@ -791,12 +802,15 @@ fn mvc_options(info: mvc::Info, original: &str, external: &[String]) -> String {
     );
     let mut subs = external.to_vec();
     if info.metadata.has_audio != 0 {
-        opts.push_str(&format!(",audio-files={}", value(original)));
+        opts.push_str(&format!(
+            ",audio-files={}",
+            value(&original.replace(';', r"\;"))
+        ));
     } else if info.metadata.has_sub != 0 {
         subs.insert(0, original.into());
     }
     if !subs.is_empty() {
-        opts.push_str(&format!(",sub-files={}", value(&subs.join(";"))));
+        opts.push_str(&format!(",sub-files={}", file_list(&subs)));
     }
     let color = info.metadata.filter();
     if !color.is_empty() {
@@ -2572,7 +2586,8 @@ impl State {
         Ok(())
     }
     pub fn checkpoint(&mut self, seconds: &str, duration: &str) {
-        if self.disc.native
+        if self.ux.private
+            || self.disc.native
             || !self.automatic
             || self.pending_load
             || self.startup_choice
@@ -2588,11 +2603,15 @@ impl State {
             && seconds >= 0.0
             && duration > 0.0
         {
-            self.history_last = Some(cineplayer_core::history::Position {
+            let position = cineplayer_core::history::Position {
                 seconds,
                 duration,
                 title: self.title,
-            });
+            };
+            if self.history_last.as_ref() != Some(&position) {
+                self.history_last = Some(position);
+                self.pending_position = Some(now_stamp());
+            }
             if self.history_flushed.elapsed().as_secs() >= 30 {
                 self.flush_history();
             }
@@ -2724,7 +2743,8 @@ impl State {
         Ok(())
     }
     pub fn capture_tracks(&mut self, m: &Mpv) {
-        if self.disc.native
+        if self.ux.private
+            || self.disc.native
             || !self.automatic
             || self.pending_load
             || self.tracks_restore
@@ -2766,18 +2786,19 @@ impl State {
         let Some(key) = self.history_key.clone() else {
             return;
         };
-        let updated = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
+        // A later Drop or track-only write must not re-stamp an old position.
+        if self.pending_position.is_none() && self.tracks_updated == 0 {
+            return;
+        }
         let path = self.dir.join("config/resume.json");
         let result = (|| -> Result<(), String> {
             std::fs::create_dir_all(path.parent().ok_or("Falta config")?)
                 .map_err(|e| e.to_string())?;
             let _lock = state_lock(path.parent().ok_or("Falta config")?)?;
             let mut merged = cineplayer_core::history::History::read(&path);
-            if let Some(position) = self.history_last.clone() {
+            if let (Some(updated), Some(position)) =
+                (self.pending_position, self.history_last.clone())
+            {
                 merged.remember(key.clone(), position, updated);
             }
             if self.tracks_updated > 0
@@ -2796,6 +2817,9 @@ impl State {
         })();
         if let Err(e) = result {
             let _ = std::fs::write(self.dir.join("config/resume-error.txt"), e);
+        } else {
+            self.pending_position = None;
+            self.tracks_updated = 0;
         }
         self.history_flushed = std::time::Instant::now();
     }
@@ -3539,6 +3563,37 @@ mod state_tests {
         .unwrap();
         assert!(!s.begin_startup(&m).unwrap());
     }
+
+    #[test]
+    fn closing_an_unchanged_window_cannot_replay_its_previous_checkpoint() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = State::new(d.path(), false);
+        let mut b = State::new(d.path(), false);
+        for state in [&mut a, &mut b] {
+            state.history_key = Some("same".into());
+            state.history_asked = true;
+        }
+        a.checkpoint("43", "500");
+        a.flush_history();
+        b.checkpoint("350", "500");
+        b.flush_history();
+        drop(a);
+        let end = State::new(d.path(), false);
+        assert_eq!(end.history.get("same").unwrap().seconds, 350.);
+    }
+    #[test]
+    fn private_checkpoint_does_not_escape_when_toggling_back_to_public() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = State::new(d.path(), false);
+        s.history_key = Some("private".into());
+        s.history_asked = true;
+        s.ux.private = true;
+        s.checkpoint("47", "120");
+        s.ux.private = false;
+        drop(s);
+        let end = State::new(d.path(), false);
+        assert!(end.history.get("private").is_none());
+    }
     #[test]
     fn late_old_instance_cannot_replace_newest_video_or_other_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -3566,6 +3621,46 @@ mod state_tests {
         let fresh = State::new(dir.path(), false);
         assert_eq!(fresh.history.get("first").unwrap().seconds, 30.0);
         assert_eq!(fresh.history.get("second").unwrap().seconds, 40.0);
+    }
+    #[test]
+    fn multiple_external_subtitles_survive_semicolons_and_unicode() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = tempfile::tempdir().unwrap();
+        let file = root.join("verificacion/muestras/pistas-qa.mkv");
+        let first = dir.path().join("luz; sombra, 50% 🎬.srt");
+        let second = dir.path().join("otra; pista.srt");
+        for p in [&first, &second] {
+            std::fs::write(p, "1\n00:00:00,000 --> 00:00:03,000\nTest\n").unwrap();
+        }
+        for reopen in [false, true] {
+            let mut m = iso_engine(root);
+            let mut s = State::new(dir.path(), false);
+            load(&m, &mut s, file.to_str().unwrap(), None).unwrap();
+            iso_pump(&mut m, &mut s, |m, s| {
+                !s.pending_load && !s.tracks_restore && m.get("track-list/count").is_some()
+            });
+            if !reopen {
+                for p in [&first, &second] {
+                    m.command(&["sub-add", p.to_str().unwrap(), "select"])
+                        .unwrap();
+                }
+                s.capture_tracks(&m);
+            }
+            let rows: serde_json::Value =
+                serde_json::from_str(&m.get("track-list").unwrap()).unwrap();
+            assert_eq!(
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["external"] == true && r["type"] == "sub")
+                    .count(),
+                2
+            );
+            assert_eq!(
+                m.get("current-tracks/sub/external-filename").as_deref(),
+                second.to_str()
+            );
+        }
     }
     #[test]
     fn audio_subtitles_off_and_external_file_survive_reopening() {

@@ -45,4 +45,17 @@ $args+=@((Join-Path $edge 'libedge264mvc.a'),'-L',"$ff\lib",'-lavformat','-lavco
 & gcc @args
 if($LASTEXITCODE -ne 0){throw 'Error de compilación de la biblioteca MVC'}
 
+# Only refresh the locally compiled bridge in the active runtime inventory.
+$inventoryPath = Join-Path $PSScriptRoot 'licencias/engine-manifest.txt'
+if ((Test-Path -LiteralPath $inventoryPath) -and
+    ($runtime.TrimEnd([char]92,[char]47) -eq (Join-Path $PSScriptRoot 'runtime'))) {
+    $inventory = Get-Content -LiteralPath $inventoryPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $bridge = @($inventory.modules | Where-Object path -eq 'runtime/cine_mvc.dll')
+    if ($bridge.Count -ne 1) { throw 'Inventario MVC ambiguo o incompleto' }
+    $dll = Get-Item -LiteralPath (Join-Path $runtime 'cine_mvc.dll')
+    $bridge[0].bytes = $dll.Length
+    $bridge[0].sha256 = (Get-FileHash -LiteralPath $dll.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText($inventoryPath, ($inventory | ConvertTo-Json -Depth 12)+"`n", [Text.UTF8Encoding]::new($false))
+}
+
 Write-Output 'Biblioteca MVC/UDF compilada; dependencia cargada bajo demanda.'

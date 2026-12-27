@@ -351,7 +351,7 @@
  * maintain, this function is designed to be simple and compact.
  */
 #if CABAC
-	static noinline void parse_residual_coeffs_cabac(Edge264MvcContext * restrict ctx, uint64_t significant_coeff_flags, size_t range, size_t offset) {
+	static noinline void parse_residual_coeffs_cabac(Edge264MvcContext * restrict ctx, uint64_t significant_coeff_flags, uint64_t range, uint64_t offset) {
 		// Now loop on set bits to parse all non-zero coefficients.
 		int ctxIdx0 = ctx->ctxIdxOffsets[3] + 1;
 		int ctxIdx1 = ctx->ctxIdxOffsets[3] + 5;
@@ -365,39 +365,12 @@
 				coeff_level = 2;
 				while (get_ae_regs(ctx, ctxIdx1, &range, &offset) && ++coeff_level != 15)
 					continue;
-				#if SIZE_BIT == 32
-					if (coeff_level == 15) {
-						// the largest value to encode is -2^(14+7)+14, for which k=20 (see 9.3.2.3)
-						int k = 0;
-						while (get_bypass_regs(ctx, &range, &offset) && k < 20)
-							k++;
-						coeff_level = 1;
-						while (k--)
-							coeff_level += coeff_level + get_bypass_regs(ctx, &range, &offset);
-						coeff_level += 14;
-					}
+				if (coeff_level != 15)
 					coeff_level = get_bypass_regs(ctx, &range, &offset) ? -coeff_level : coeff_level;
-				#elif SIZE_BIT == 64
-					if (coeff_level != 15) {
-						coeff_level = get_bypass_regs(ctx, &range, &offset) ? -coeff_level : coeff_level;
-					} else {
-						// we need at least 51 bits in offset to get 42 bits with a division by 9 bits
-						ctx->t.gb.range = range;
-						ctx->t.gb.offset = offset;
-						int zeros = clz(ctx->t.gb.range);
-						if (zeros > 64 - 51)
-							zeros = renorm_bits(ctx, zeros);
-						size_t range42 = ctx->t.gb.range >> 42;
-						size_t quo = ctx->t.gb.offset / range42; // contains 42 bypass bits in lsb
-						size_t rem = ctx->t.gb.offset % range42;
-						int k = clz(~quo << (64 - 42) | (size_t)1 << (64 - 21));
-						int unused = 42 - k * 2 - 2;
-						coeff_level = 14 + (1 << k) + ((unsigned)(quo >> unused >> 1) & ((1 << k) - 1));
-						coeff_level = (quo & (size_t)1 << unused) ? -coeff_level : coeff_level;
-						offset = (quo & (((size_t)1 << unused) - 1)) * range42 + rem;
-						range = range42 << unused;
-					}
-				#endif
+				else { // the largest value to encode is -2^(14+7)+14, for which k=20
+					coeff_level = get_bypass_uegk(ctx, 42, 0, 20, &range, &offset);
+					coeff_level += coeff_level < 0 ? -14 : 14;
+				}
 				ctxIdx0 = ctx->ctxIdxOffsets[3];
 				ctxIdx1 = ctxIdx0 + ctx->coeff_abs_inc[ctxIdx1 - ctxIdx0 - 5];
 			}
@@ -413,30 +386,38 @@
 	
 	static noinline void parse_residual_block_8x8_cabac(Edge264MvcContext * restrict ctx, int startIdx, int endIdx) {
 		uint64_t significant_coeff_flags = 0;
-		size_t range = ctx->t.gb.range;
-		size_t offset = ctx->t.gb.offset;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		int i = startIdx;
+		int sig = ctx->ctxIdxOffsets[1] + ctx->sig_inc[i];
 		do {
-			if (get_ae_regs(ctx, ctx->ctxIdxOffsets[1] + ctx->sig_inc[i], &range, &offset)) {
+			// load what both outcomes need next ahead of the branch, for it to be
+			// there once a misprediction is found
+			int last = ctx->ctxIdxOffsets[2] + ctx->last_inc[i];
+			int next_sig = ctx->ctxIdxOffsets[1] + ctx->sig_inc[i + 1];
+			uint64_t last_state = ctx->cabac[last];
+			if (get_ae_regs(ctx, sig, &range, &offset)) {
 				significant_coeff_flags |= (uint64_t)1 << i;
-				if (get_ae_regs(ctx, ctx->ctxIdxOffsets[2] + ctx->last_inc[i], &range, &offset))
+				if (get_ae_state(ctx, last, last_state, &range, &offset))
 					break;
 			}
+			sig = next_sig;
 		} while (++i < endIdx);
 		significant_coeff_flags |= (uint64_t)1 << i;
 		parse_residual_coeffs_cabac(ctx, significant_coeff_flags, range, offset);
 	}
 	
 	static noinline void parse_residual_block_cabac(Edge264MvcContext * restrict ctx, int startIdx, int endIdx) {
-		// we could preload all states in a vector, but cache misses aren't an issue here
 		unsigned significant_coeff_flags = 0;
-		size_t range = ctx->t.gb.range;
-		size_t offset = ctx->t.gb.offset;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		int i = startIdx;
+		int sig = ctx->ctxIdxOffsets[1], last = ctx->ctxIdxOffsets[2];
 		do {
-			if (get_ae_regs(ctx, ctx->ctxIdxOffsets[1] + i, &range, &offset)) {
+			uint64_t last_state = ctx->cabac[last + i]; // ahead of the branch, as above
+			if (get_ae_regs(ctx, sig + i, &range, &offset)) {
 				significant_coeff_flags |= 1 << i;
-				if (get_ae_regs(ctx, ctx->ctxIdxOffsets[2] + i, &range, &offset))
+				if (get_ae_state(ctx, last + i, last_state, &range, &offset))
 					break;
 			}
 		} while (++i < endIdx);
@@ -1285,56 +1266,25 @@ static noinline void CAFUNC(parse_inter_residual)
 #else
 	static noinline i16x8 parse_mvd_pair_cabac(Edge264MvcContext *ctx, const uint8_t *absMvd_lx, int i4x4) {
 		i16x8 res;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		for (int ctxBase = 40, i = 0;;) {
 			int sum = absMvd_lx[ctx->absMvd_A[i4x4] + i] + absMvd_lx[ctx->absMvd_B[i4x4] + i];
 			int ctxIdx = ctxBase + (sum >= 3) + (sum > 32);
 			int mvd = 0;
 			ctxBase += 3;
-			while (mvd != 9 && get_ae_inline(ctx, ctxIdx))
+			while (mvd != 9 && get_ae_regs(ctx, ctxIdx, &range, &offset))
 				ctxIdx = ctxBase + min(mvd++, 3);
 			if (mvd == 9) {
-				#if SIZE_BIT == 32
-					// we need at least 21 bits in offset to get 12 bypass bits (max prefix size)
-					int zeros = clz(ctx->t.gb.range);
-					if (zeros > 32 - 21)
-						zeros = renorm_bits(ctx, zeros);
-					unsigned range = ctx->t.gb.range >> (32 - 9 - zeros); // maximum shift to get as many bypass bits as possible
-					unsigned quo = ctx->t.gb.offset / range; // contains 32-9-zeros bypass bits in lsb
-					unsigned rem = ctx->t.gb.offset % range;
-					int k = 3 + clz(~quo << (zeros + 9) | 1 << (32 - 12));
-					int unused = 32 - 9 - zeros - k * 2 + 1;
-					if (__builtin_expect(unused < 0, 0)) {
-						unsigned ref = get_bytes(&ctx->t.gb, 3);
-						unsigned div = shld(ref, rem, -unused);
-						quo = shld((div / range) << (32 + unused), quo, -unused);
-						rem = shld(ref << -unused, div % range, 24 + unused);
-						range <<= 24 + unused;
-						unused = 0;
-					}
-					mvd = 1 + (1 << k) + (quo >> unused >> 1 & ((1 << k) - 1));
-					mvd = (quo & 1 << unused) ? -mvd : mvd;
-					ctx->t.gb.offset = (quo & ((1 << unused) - 1)) * range + rem;
-					ctx->t.gb.range = range << unused;
-				#else
-					// we need at least 36 bits in offset to get 27 bypass bits (max code size)
-					int zeros = clz(ctx->t.gb.range);
-					if (zeros > 64 - 36)
-						zeros = renorm_bits(ctx, zeros);
-					size_t range = ctx->t.gb.range >> 27; // shift to get exactly 27 bypass bits
-					size_t quo = ctx->t.gb.offset / range; // contains 27 bypass bits in lsb
-					size_t rem = ctx->t.gb.offset % range;
-					int k = 3 + clz(~quo << (64 - 27) | (size_t)1 << (64 - 12));
-					int unused = 27 - k * 2 + 1;
-					mvd = 1 + (1 << k) + ((unsigned)(quo >> unused >> 1) & ((1 << k) - 1));
-					mvd = (quo & (size_t)1 << unused) ? -mvd : mvd;
-					ctx->t.gb.offset = (quo & (((size_t)1 << unused) - 1)) * range + rem;
-					ctx->t.gb.range = range << unused;
-				#endif
+				mvd = get_bypass_uegk(ctx, 27, 3, 14, &range, &offset);
+				mvd += mvd < 0 ? -1 : 1;
 			} else if (mvd > 0) {
-				mvd = get_bypass(ctx) ? -mvd : mvd;
+				mvd = get_bypass_regs(ctx, &range, &offset) ? -mvd : mvd;
 			}
 			
 			if (++i == 2) {
+				ctx->t.gb.range = range;
+				ctx->t.gb.offset = offset;
 				res[1] = mvd;
 				log_mb(ctx, "[%d,%d],", res[0], res[1]);
 				return res;
@@ -2087,6 +2037,7 @@ static noinline int fmo_next_mb(Edge264MvcContext *ctx) {
 	ctx->CurrMbAddr = n;
 	ctx->mbx = x;
 	ctx->mby = y;
+	ctx->mb_offset = off;
 	ctx->_mb = ctx->t.mb_buffer + off;
 	ctx->mbCol = ctx->t.slice_type == 1 ? ctx->t.mbCol_buffer + off : ctx->_mb;
 	ctx->_mbc = ctx->mbc_ring + off % ctx->mbc_ring_size;
@@ -2094,6 +2045,39 @@ static noinline int fmo_next_mb(Edge264MvcContext *ctx) {
 	ctx->samples_mb[1] = ctx->t.samples_buffers[ctx->currPic] + x * ctx->t.mbw_C + y * ctx->t.stride[1] * ctx->t.mb_height_C + PLANE_C(&ctx->t, ctx->currPic);
 	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
 	return 1;
+}
+
+// Sets the offsets of the motion vectors of B, and of C and D above.
+static void locate_mvs_above(Edge264MvcContext *ctx) {
+	int offB_int32 = ctx->mb_offB * ((int)sizeof(*mb) >> 2);
+	ctx->mvs_B[0] = 10 - offB_int32;
+	ctx->mvs_B[1] = 11 - offB_int32;
+	ctx->mvs_B[4] = 14 - offB_int32;
+	ctx->mvs_B[5] = 15 - offB_int32;
+	ctx->mvs_C[0] = 11 - offB_int32;
+	ctx->mvs_C[1] = 14 - offB_int32;
+	ctx->mvs_C[4] = 15 - offB_int32;
+	ctx->mvs_D[1] = 10 - offB_int32;
+	ctx->mvs_D[4] = 11 - offB_int32;
+	ctx->mvs_D[5] = 14 - offB_int32;
+}
+
+// Points mb to the first macroblock of row mby, whose neighbours above are at
+// other offsets where the ring of rows wraps around.
+static always_inline void next_mb_row(Edge264MvcContext *ctx) {
+	mb = mb_row(ctx, ctx->mby);
+	int offB = mb_row_above(ctx, ctx->mby);
+	ctx->deblock_offB = ctx->mb_offB;
+	if (offB != ctx->mb_offB) {
+		ctx->mb_offB = offB;
+		int decoded = ctx->CurrMbAddr - (int)ctx->t.first_mb_in_slice, size = (int)sizeof(*mb) >> 2;
+		if (decoded >= ctx->t.pic_width_in_mbs) { // else parse_slice_data sets them later
+			locate_mvs_above(ctx);
+			ctx->mvs_C[5] = 10 - (offB - 1) * size;
+			if (decoded > ctx->t.pic_width_in_mbs)
+				ctx->mvs_D[0] = 15 - (offB + 1) * size;
+		}
+	}
 }
 #endif
 
@@ -2129,29 +2113,31 @@ static noinline void CAFUNC(parse_slice_data)
 		}
 		if (ctx->CurrMbAddr >= ctx->t.mb_bound)
 			return;
-		// reason: the claim is the first write to the macroblock, whose cache lines
-		// another thread usually wrote last, so fetch those of the next one into
+		// reason: in the array of the frame, the cache lines of a macroblock were
+		// usually last written by another thread, so fetch those of the next one into
 		// L2 ahead of it (into L1 they displaced data of CABAC-heavy macroblocks)
-		for (int l = 0; l < (int)sizeof(*mb); l += 64)
-			__builtin_prefetch((char *)(mb + 1) + l, 0, 2);
+		if (!ctx->mb_window) {
+			for (int l = 0; l < (int)sizeof(*mb); l += 64)
+				__builtin_prefetch((char *)(mb + 1) + l, 0, 2);
+		}
 		// reason: the samples a picture writes were last used by an older picture
 		// in its slot and have mostly left the caches, and every first write to a
 		// cache line waited for it to be read, so fetch the rows of the next 64
 		// bytes of samples into L2 whenever a macroblock starts 64 bytes of them
 		// (every 4 macroblocks for 8-bit luma, 8 for chroma)
-		if (!(ctx->mbx * ctx->t.mbw_Y & 63)) {
+		if (!ctx->row_samples[0] && !(ctx->mbx * ctx->t.mbw_Y & 63)) {
 			const char *p = (const char *)ctx->samples_mb[0] + 64;
 			for (int y = 0; y < 16; y++)
 				__builtin_prefetch(p + y * ctx->t.stride[0], 1, 2);
 		}
-		if (!(ctx->mbx * ctx->t.mbw_C & 63)) {
+		if (!ctx->row_samples[0] && !(ctx->mbx * ctx->t.mbw_C & 63)) {
 			const char *p = (const char *)ctx->samples_mb[1] + 64;
 			for (int y = 0; y < ctx->t.mb_height_C; y++) {
 				__builtin_prefetch(p + y * ctx->t.stride[1], 1, 2);
 				__builtin_prefetch(p + y * ctx->t.stride[1] + ctx->t.stride_Cr, 1, 2);
 			}
 		}
-		int prev_recovery_bits = __atomic_exchange_n(&mb->recovery_bits, ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
+		int prev_recovery_bits = __atomic_exchange_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
 		if (prev_recovery_bits == ctx->t.frame_flip_bit && !claim_after_older_slices(ctx)) {
 			ctx->stopped_on_claim = 1;
 			return;
@@ -2161,7 +2147,7 @@ static noinline void CAFUNC(parse_slice_data)
 		int unavail16x16 = (ctx->mbx == 0 ? 9 : 0) | (ctx->mbx == ctx->t.pic_width_in_mbs - 1) << 2 | (ctx->mby == 0 ? 14 : 0);
 		int filter_edges = 4 | 3 & ~unavail16x16;
 		mbA = mb - 1;
-		mbB = mbA - ctx->t.pic_width_in_mbs;
+		mbB = mb - ctx->mb_offB;
 		mbC = mbB + 1;
 		mbD = mbB - 1;
 		int decoded = ctx->CurrMbAddr - ctx->t.first_mb_in_slice;
@@ -2213,14 +2199,13 @@ static noinline void CAFUNC(parse_slice_data)
 				filter_edges &= ~(ctx->t.disable_deblocking_filter_idc >> 1); // impacts only bit 0
 			}
 			if (decoded == ctx->t.pic_width_in_mbs + 1) { // D becomes available
-				int offD_int32 = ((ctx->t.pic_width_in_mbs + 2) * (int)sizeof(*mb)) >> 2;
+				int offD_int32 = (ctx->mb_offB + 1) * ((int)sizeof(*mb) >> 2);
 				ctx->mvs_D[0] = 15 - offD_int32;
 			} else { // D is unavailable
 				mbD = &unavail_mb;
 				unavail16x16 |= 8;
 				if (decoded == ctx->t.pic_width_in_mbs) { // B becomes available
 					int offB_int8 = -(int)sizeof(*mbc); // B is the next entry in the ring
-					int offB_int32 = ((ctx->t.pic_width_in_mbs + 1) * (int)sizeof(*mb)) >> 2;
 					ctx->B4x4_int8[0] = 10 - offB_int8;
 					ctx->B4x4_int8[1] = 11 - offB_int8;
 					ctx->B4x4_int8[4] = 14 - offB_int8;
@@ -2229,16 +2214,7 @@ static noinline void CAFUNC(parse_slice_data)
 					ctx->absMvd_B[1] = 22 - offB_int8;
 					ctx->absMvd_B[4] = 28 - offB_int8;
 					ctx->absMvd_B[5] = 30 - offB_int8;
-					ctx->mvs_B[0] = 10 - offB_int32;
-					ctx->mvs_B[1] = 11 - offB_int32;
-					ctx->mvs_B[4] = 14 - offB_int32;
-					ctx->mvs_B[5] = 15 - offB_int32;
-					ctx->mvs_C[0] = 11 - offB_int32;
-					ctx->mvs_C[1] = 14 - offB_int32;
-					ctx->mvs_C[4] = 15 - offB_int32;
-					ctx->mvs_D[1] = 10 - offB_int32;
-					ctx->mvs_D[4] = 11 - offB_int32;
-					ctx->mvs_D[5] = 14 - offB_int32;
+					locate_mvs_above(ctx);
 					if (ctx->t.ChromaArrayType == 1) {
 						ctx->BCbCr_int8[0] = 2 - offB_int8;
 						ctx->BCbCr_int8[1] = 3 - offB_int8;
@@ -2255,7 +2231,7 @@ static noinline void CAFUNC(parse_slice_data)
 					unavail16x16 |= 2;
 					filter_edges &= ~ctx->t.disable_deblocking_filter_idc; // impacts only bit 1
 					if (decoded == ctx->t.pic_width_in_mbs - 1) { // C becomes available
-						int offC_int32 = (ctx->t.pic_width_in_mbs * (int)sizeof(*mb)) >> 2;
+						int offC_int32 = (ctx->mb_offB - 1) * ((int)sizeof(*mb) >> 2);
 						ctx->mvs_C[5] = 10 - offC_int32;
 					} else { // C is unavailable
 						mbC = &unavail_mb;
@@ -2317,6 +2293,8 @@ static noinline void CAFUNC(parse_slice_data)
 			if (mb->f.transform_size_8x8_flag)
 				mb->nC_Y_v = (i8x16)((i32x4)mb->nC_Y_v == 0) - -1;
 		#endif
+		if (ctx->t.col_buffer)
+			store_colocated(ctx);
 		// with slice groups, jump to the next macroblock of the group, the slice
 		// ending with the group (the picture is deblocked once complete)
 		if (__builtin_expect(ctx->t.fmo_map != NULL, 0)) {
@@ -2326,15 +2304,16 @@ static noinline void CAFUNC(parse_slice_data)
 		}
 		advance_mbc(ctx);
 		
-		// deblock mbB while in cache, then point to the next macroblock
-		if (ctx->CurrMbAddr - ctx->t.pic_width_in_mbs == ctx->t.next_deblock_addr) {
+		// deblock mbB while in cache (or its whole row at once in end_row_samples),
+		// then point to the next macroblock
+		if (!ctx->row_samples[0] && ctx->CurrMbAddr - ctx->t.pic_width_in_mbs == ctx->t.next_deblock_addr) {
 			ctx->t.next_deblock_addr += 1;
-			mb -= ctx->t.pic_width_in_mbs + 1;
+			mb -= ctx->mb_offB;
 			ctx->samples_mb[0] -= ctx->t.stride[0] * 16;
 			ctx->samples_mb[1] -= ctx->t.stride[1] * ctx->t.mb_height_C;
 			ctx->samples_mb[2] -= ctx->t.stride[1] * ctx->t.mb_height_C;
 			deblock_mb(ctx);
-			mb += ctx->t.pic_width_in_mbs + 2;
+			mb += ctx->mb_offB + 1;
 			ctx->samples_mb[0] += ctx->t.stride[0] * 16 + ctx->t.mbw_Y;
 			ctx->samples_mb[1] += ctx->t.stride[1] * ctx->t.mb_height_C + ctx->t.mbw_C;
 			ctx->samples_mb[2] += ctx->t.stride[1] * ctx->t.mb_height_C + ctx->t.mbw_C;
@@ -2347,16 +2326,18 @@ static noinline void CAFUNC(parse_slice_data)
 		ctx->mbx++;
 		ctx->CurrMbAddr++;
 		ctx->mbCol++;
+		ctx->mb_offset++;
 		if (ctx->mbx >= ctx->t.pic_width_in_mbs) {
-			mb++; // skip the empty macroblock at the edge
+			ctx->mb_offset++; // skip the empty macroblock at the edge
+			if (ctx->row_samples[0])
+				end_row_samples(ctx, ctx->currPic);
 			*mbc = unavail_mbc;
 			advance_mbc(ctx);
 			ctx->mbCol++;
 			ctx->mby++;
 			ctx->mbx = 0;
-			ctx->samples_mb[0] += ctx->t.stride[0] * 16 - ctx->t.pic_width_in_mbs * ctx->t.mbw_Y;
-			ctx->samples_mb[1] += ctx->t.stride[1] * ctx->t.mb_height_C - ctx->t.pic_width_in_mbs * ctx->t.mbw_C;
-			ctx->samples_mb[2] += ctx->t.stride[1] * ctx->t.mb_height_C - ctx->t.pic_width_in_mbs * ctx->t.mbw_C;
+			next_mb_row(ctx);
+			locate_samples(ctx, ctx->currPic);
 			if (ctx->t.next_deblock_idc >= 0) {
 				publish_frame_progress(ctx->d, ctx->t.next_deblock_idc,
 					(ctx->t.disable_deblocking_filter_idc != 1) ? ctx->t.next_deblock_addr : ctx->CurrMbAddr);
@@ -2925,7 +2906,8 @@ static noinline void CAFUNC(parse_slice_data_mbaff_loop)
 		int px = ctx->mbaff_px, py = ctx->mbaff_py;
 		Edge264MvcMacroblock *real = mbaff_pair_mb(ctx, px, py, bottom);
 		ctx->_mb = ctx->mbaff_mb = real;
-		int prev_recovery_bits = __atomic_exchange_n(&real->recovery_bits, ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
+		ctx->mb_offset = real - ctx->t.mb_buffer;
+		int prev_recovery_bits = __atomic_exchange_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
 		if (prev_recovery_bits == ctx->t.frame_flip_bit && !claim_after_older_slices(ctx))
 			return;
 		
@@ -3045,9 +3027,8 @@ static noinline void CAFUNC(parse_slice_data_mbaff_loop)
 		#endif
 		mb->f.mb_field_decoding_flag = ctx->mb_field;
 		
-		// copy the macroblock back, except recovery_bits that it claimed above
-		memcpy(real, mb, 1);
-		memcpy((char *)real + 2, (char *)mb + 2, sizeof(*mb) - 2);
+		// copy the macroblock back
+		*real = *mb;
 		*mbaff_pair_mbc(ctx, px, py, bottom) = *mbc;
 		ctx->_mb = real;
 		

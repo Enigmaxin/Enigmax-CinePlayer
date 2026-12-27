@@ -662,6 +662,7 @@ fn duplicate_matroska_title_is_single_in_each_output_eye() {
         "This fixture must reproduce mpv's duplicate metadata"
     );
     assert_eq!(raw, format!("{} / {}", s.display_title, s.display_title));
+    m.set("pause", "yes").unwrap();
     let mut controls = crate::controls::Controls::default();
     controls.ready();
     for (output, delivery, label) in [
@@ -688,6 +689,14 @@ fn duplicate_matroska_title_is_single_in_each_output_eye() {
         m.command(&[
             "screenshot-to-file",
             &format!("{directory}/title-fixed-{label}.png"),
+            "window",
+        ])
+        .unwrap();
+        controls.hide(&m).unwrap();
+        pump(&mut m, Duration::from_millis(100));
+        m.command(&[
+            "screenshot-to-file",
+            &format!("{directory}/title-hidden-{label}.png"),
             "window",
         ])
         .unwrap();

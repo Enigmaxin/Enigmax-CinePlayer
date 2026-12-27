@@ -7,7 +7,7 @@ local function test()
     local clock,idle=0,true
     local volume=50
     local startup="no"
-    local mouse_areas={}
+    local mouse_areas,flags={},{}
     local periodic={}
     local single_timer
     local timer
@@ -27,7 +27,7 @@ local function test()
     function fake.commandv(...) sent[#sent+1]={...} end
     function fake.set_mouse_area(x1,y1,x2,y2,name) mouse_areas[name]={x1,y1,x2,y2} end
     function fake.set_key_bindings(list,section) bindings[section]=list end
-    function fake.enable_key_bindings(section) enabled[section]=true end
+    function fake.enable_key_bindings(section,f) enabled[section]=true;flags[section]=f end
     function fake.disable_key_bindings(section) enabled[section]=false end
     function fake.register_script_message(name,fn) messages[name]=fn end
     function fake.observe_property(name,_,fn) observers[name]=fn end
@@ -61,6 +61,16 @@ local function test()
     assert(sent[#sent][3]=='toggle-pause','Single click must toggle pause')
     press()
     assert(timer.alive,'The bar should become visible')
+    -- A release while minimized must not leave the old target armed.
+    for i=1,20 do
+        bindings.enigmax_bottom[1][3]()
+        sw,sh=0,0
+        bindings.enigmax_bottom[1][2]()
+        assert(sent[#sent][3]=='controls-input' and sent[#sent][4]=='cancel','Minimize must release drag')
+        sw,sh=1280,720
+        press()
+    end
+
     messages.popup('yes')
     assert(not enabled.enigmax_bottom and not enabled.enigmax_show and not timer.alive,'Popup must suspend overlay input and painting')
     local count=#sent
@@ -177,11 +187,40 @@ local function test()
         end
     end
     messages.configure('mono')
+    -- Verify the native and drawn cursor policies independently of the HUD timer.
+    observers.fullscreen('fullscreen',true)
+    assert(properties['cursor-autohide']=='2500')
+    assert(flags.enigmax_sub_toggle=='allow-hide-cursor')
+    sw,sh,mx,my=1920,1080,810,300
+    for _,mode in ipairs({'sbs','ou','framepack'}) do
+        clock=clock+5
+        messages.configure(mode)
+        assert(flags.enigmax_bottom=='allow-hide-cursor')
+        if mode~='sbs' then assert(flags.enigmax_top=='allow-hide-cursor') end
+        bindings.enigmax_show[3][2]()
+        local first=single_timer
+        assert(properties['cursor-autohide']=='always')
+        clock=clock+2.45
+        bindings.enigmax_show[3][2]()
+        clock=clock+0.05;first.tick()
+        assert(properties['user-data/enigmax-cursor']~='' and single_timer~=first,'Late movement must extend cursor life')
+        clock=clock+2.46;single_timer.tick()
+        assert(properties['user-data/enigmax-cursor']=='','Inactivity must clear both eyes without health polling')
+        bindings.enigmax_show[3][2]()
+        assert(properties['user-data/enigmax-cursor']~='','Motion must wake the stereo pointer')
+        messages.configure('anaglyph')
+        assert(properties['user-data/enigmax-cursor']=='' and properties['cursor-autohide']=='2500')
+    end
+    messages.configure('mono')
+    observers.fullscreen('fullscreen',false)
+    assert(properties['cursor-autohide']=='no','Windowed playback must restore the pointer')
+    observers.fullscreen('fullscreen',true)
     local before=#sent
     for _=1,2000 do periodic[2].tick();periodic[5].tick() end
     assert(#sent==before,'Background health/checkpoints must not flood the main client queue during a modal dialog')
     assert(properties['user-data/enigmax-health']==clock and properties['user-data/enigmax-checkpoint'],'Latest background state must remain available')
     idle=true;observers['idle-active']('idle-active',true)
+    assert(properties['cursor-autohide']=='no','Idle must restore the pointer')
     assert(not enabled.enigmax_top and not enabled.enigmax_bottom,'Unloaded video must release controls')
 end
 local ok,error=pcall(test)

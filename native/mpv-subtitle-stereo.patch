@@ -59,7 +59,7 @@ index 1f8e7cb..41f2bd1 100644
      bool osd_scale_by_window;
      struct m_color osd_selected_color;
 diff --git a/player/command.c b/player/command.c
-index 981fe47..520ad50 100644
+index 981fe47..61f8b81 100644
 --- a/player/command.c
 +++ b/player/command.c
 @@ -40,6 +40,7 @@
@@ -105,6 +105,33 @@ index 981fe47..520ad50 100644
      {"user-data", mp_property_udata},
      {"term-size", mp_property_term_size},
  
+@@ -8506,8 +8528,12 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
+             reinit_video_chain(mpctx);
+         }
+ 
+-        if (track || filter_src)
+-            queue_seek(mpctx, MPSEEK_RELATIVE, 0.0, MPSEEK_EXACT, 0);
++        if (track || filter_src) {
++            bool reset = track && !filter_src && mpctx->demuxer &&
++                         mpctx->demuxer->seekable && !mpctx->seek.type;
++            queue_seek(mpctx, MPSEEK_RELATIVE, 0.0, MPSEEK_EXACT,
++                       reset ? MPSEEK_FLAG_VO_RESET : 0);
++        }
+ 
+         mp_wakeup_core(mpctx);
+     }
+diff --git a/player/core.h b/player/core.h
+index f0124c7..c1213a5 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -82,6 +82,7 @@ enum seek_precision {
+ };
+ 
+ enum seek_flags {
++    MPSEEK_FLAG_VO_RESET = 1 << 2, // seek before feeding a replacement decoder
+     MPSEEK_FLAG_DELAY = 1 << 0, // give player chance to coalesce multiple seeks
+     MPSEEK_FLAG_NOFLUSH = 1 << 1, // keeping remaining data for seamless loops
+ };
 diff --git a/player/main.c b/player/main.c
 index 2fbb19d..a8f3d3a 100644
 --- a/player/main.c
@@ -117,6 +144,24 @@ index 2fbb19d..a8f3d3a 100644
  
      demux_packet_pool_init(mpctx->global);
      stats_global_init(mpctx->global);
+diff --git a/player/playloop.c b/player/playloop.c
+index 0f9d5a9..0e45de6 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -1340,6 +1340,13 @@ void run_playloop(struct MPContext *mpctx)
+     if (mpctx->lavfi && mp_filter_has_failed(mpctx->lavfi))
+         mpctx->stop_play = AT_END_OF_FILE;
+ 
++    // A replacement decoder has no reference frames from the current GOP.
++    // Execute the existing VO recovery seek before either output pumps filters.
++    // Leave coalesced user seeks and non-seekable streams on their normal path.
++    if (!mpctx->stop_play && mpctx->seek.flags == MPSEEK_FLAG_VO_RESET &&
++        mpctx->seek.type == MPSEEK_RELATIVE && mpctx->seek.amount == 0)
++        execute_queued_seek(mpctx);
++
+     fill_audio_out_buffers(mpctx);
+     write_video(mpctx);
+ 
 diff --git a/sub/osd.c b/sub/osd.c
 index 0a073bd..eae944b 100644
 --- a/sub/osd.c

@@ -78,8 +78,14 @@ local function on_state(_,value)
             local x=index<0 and state.x+20 or state.x+state.width/2
             if slider_fraction then x=state.x+25+slider_fraction*(state.width-50) end
             if button_slot then
-                local bw=math.max(24,math.min(44,state.row+6))
-                x=state.x+state.width-12-(3-button_slot)*(bw+6)+bw/2
+                local id=state.ids[index+1]
+                if id>=7430 and id<=7432 then
+                    local pitch=math.min(state.row*3,math.floor((state.width-20)/3))
+                    x=state.x+state.width/2+(button_slot-1)*pitch
+                else
+                    local bw=math.min(math.max(24,math.min(44,state.row+6)),math.max(12,math.floor((state.width-90)/3)-6))
+                    x=state.x+state.width-12-(3-button_slot)*(bw+6)+bw/2
+                end
             end
             local y=index<0 and state.y+state.header/2 or state.y+state.header+(index-state.offset+0.5)*state.row
             x=x*state.w/(state.logical_w or state.w)

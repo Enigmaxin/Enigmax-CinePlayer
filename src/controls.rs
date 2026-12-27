@@ -71,13 +71,27 @@ pub(crate) struct Canvas {
     old_bitmap: Handle,
     font: Handle,
     old_font: Handle,
-    font_size: i32,
-    compact_font: std::cell::Cell<Handle>,
+    small_fonts: [std::cell::Cell<Handle>; 64],
     bits: *mut u8,
     width: i32,
     height: i32,
 }
+pub(crate) const ICE: [u8; 4] = [255, 213, 135, 255];
+pub(crate) const FOCUS: [u8; 4] = [104, 69, 32, 255];
+enum LineStyle {
+    Label,
+    Menu,
+    Title,
+}
 impl Canvas {
+    pub(crate) fn secondary_text(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
+        let old = unsafe { SetTextColor(self.dc, 0x00efd2b1) };
+        self.text_clipped(x, y, w, h, text);
+        unsafe {
+            SetTextColor(self.dc, old);
+        }
+    }
+
     fn new(w: i32, h: i32) -> Result<Self, String> {
         Self::with_font(w, h, (h * 22 / 100).clamp(14, 36).min((w / 30).max(12)))
     }
@@ -146,8 +160,7 @@ impl Canvas {
             old_bitmap,
             font,
             old_font,
-            font_size,
-            compact_font: std::cell::Cell::new(ptr::null_mut()),
+            small_fonts: std::array::from_fn(|_| std::cell::Cell::new(ptr::null_mut())),
             bits: bits.cast(),
             width: w,
             height: h,
@@ -182,12 +195,12 @@ impl Canvas {
             layout.shelf
         } else {
             Rect {
-                y: 1,
-                h: layout.panel - 2,
+                y: layout.panel / 24,
+                h: layout.panel - layout.panel / 12,
                 ..layout.shelf
             }
         };
-        self.rounded(shelf, (layout.panel / 8).max(6), [28, 16, 7, 190]);
+        self.rounded(shelf, (layout.panel / 8).max(6), [35, 22, 12, 241]);
     }
     pub(crate) fn rounded(&mut self, r: Rect, radius: i32, color: [u8; 4]) {
         let radius = radius.min(r.h / 2).min(r.w / 2).max(0);
@@ -226,7 +239,7 @@ impl Canvas {
     pub(crate) fn rect(&mut self, r: Rect, value: u8) {
         self.color_rect(r, [value, value, value, 255]);
     }
-    fn color_rect(&mut self, r: Rect, color: [u8; 4]) {
+    pub(crate) fn color_rect(&mut self, r: Rect, color: [u8; 4]) {
         let w = self.width;
         let h = self.height;
         let p = unsafe { std::slice::from_raw_parts_mut(self.bits, w as usize * h as usize * 4) };
@@ -241,58 +254,100 @@ impl Canvas {
         let s = crate::i18n::tr(text).encode_utf16().collect::<Vec<_>>();
         unsafe { TextOutW(self.dc, x, y, s.as_ptr(), s.len() as i32) };
     }
-    fn centered(&self, r: Rect, text: &str) {
-        let value = text.encode_utf16().collect::<Vec<_>>();
-        let mut rect = [r.x, r.y, r.x + r.w, r.y + r.h];
-        unsafe {
-            DrawTextW(
-                self.dc,
-                value.as_ptr(),
-                value.len() as i32,
-                &mut rect,
-                0x1 | 0x4 | 0x20 | 0x800 | 0x8000,
-            );
-        }
+    pub(crate) fn centered(&self, r: Rect, text: &str) {
+        self.draw_line(r, text, 1, LineStyle::Label);
     }
     pub(crate) fn text_clipped(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
         self.literal_text_clipped(x, y, w, h, &crate::i18n::tr(text));
     }
     fn literal_text_clipped(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
-        if w <= 0 || h <= 0 || text.is_empty() {
-            return;
+        self.draw_line(Rect { x, y, w, h }, text, 0, LineStyle::Label);
+    }
+    pub(crate) fn menu_label(&self, x: i32, y: i32, w: i32, h: i32, text: &str) -> bool {
+        self.draw_line(
+            Rect { x, y, w, h },
+            &crate::i18n::tr(text),
+            0,
+            LineStyle::Menu,
+        )
+    }
+    fn draw_line(&self, area: Rect, text: &str, alignment: u32, style: LineStyle) -> bool {
+        if area.w <= 0 || area.h <= 0 || text.is_empty() {
+            return false;
         }
         let s = text.encode_utf16().collect::<Vec<_>>();
-        let mut r = [x, y, (x + w).min(self.width), (y + h).min(self.height)];
-        let old = self.fit_font(&s, r[2] - r[0]);
+        let mut r = [
+            area.x,
+            area.y,
+            (area.x + area.w).min(self.width),
+            (area.y + area.h).min(self.height),
+        ];
+        let old = self.fit_font(
+            &s,
+            r[2] - r[0],
+            r[3] - r[1],
+            matches!(style, LineStyle::Title),
+        );
+        let mut flags = alignment | 0x4 | 0x20 | 0x800 | 0x8000;
+        let mut wrapped = false;
+        // Only measure a second line for menu labels that already needed a smaller font.
+        if matches!(style, LineStyle::Menu) && !old.is_null() && r[3] - r[1] >= 22 {
+            let mut size = [0; 2];
+            unsafe {
+                GetTextExtentPoint32W(self.dc, s.as_ptr(), s.len() as i32, &mut size);
+            }
+            if size[0] > r[2] - r[0] {
+                let mut bounds = r;
+                let word_break = 0x10 | 0x800;
+                let height = unsafe {
+                    DrawTextW(
+                        self.dc,
+                        s.as_ptr(),
+                        s.len() as i32,
+                        &mut bounds,
+                        word_break | 0x400,
+                    )
+                };
+                if height > 0 && height <= r[3] - r[1] && bounds[2] <= r[2] {
+                    r[1] += (r[3] - r[1] - height) / 2;
+                    flags = word_break;
+                    wrapped = true;
+                }
+            }
+        }
         unsafe {
-            DrawTextW(
-                self.dc,
-                s.as_ptr(),
-                s.len() as i32,
-                &mut r,
-                0x20 | 0x800 | 0x8000,
-            );
+            DrawTextW(self.dc, s.as_ptr(), s.len() as i32, &mut r, flags);
             if !old.is_null() {
                 SelectObject(self.dc, old);
             }
         }
+        wrapped
     }
-    fn fit_font(&self, text: &[u16], width: i32) -> Handle {
+    fn fit_font(&self, text: &[u16], width: i32, height: i32, title: bool) -> Handle {
         let mut size = [0; 2];
-        if self.font_size <= 10
-            || unsafe {
-                GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut size)
-            } == 0
-            || size[0] <= width
+        if unsafe { GetTextExtentPoint32W(self.dc, text.as_ptr(), text.len() as i32, &mut size) }
+            == 0
+            || (size[0] <= width && size[1] <= height)
         {
             return ptr::null_mut();
         }
-        let mut font = self.compact_font.get();
+        // Positive GDI font heights include descenders and internal leading.
+        // Keep movie titles legible. DT_END_ELLIPSIS handles the remainder.
+        let minimum = if title {
+            (size[1] * 4 / 5).clamp(14, 63)
+        } else {
+            11
+        };
+        let target = (size[1] as i64 * width as i64 / size[0].max(1) as i64)
+            .clamp(minimum as i64, 63)
+            .min(height.max(1) as i64) as usize;
+        let slot = &self.small_fonts[target];
+        let mut font = slot.get();
         if font.is_null() {
             let face: Vec<_> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
             font = unsafe {
                 CreateFontW(
-                    -(self.font_size * 3 / 4).max(10),
+                    target as i32,
                     0,
                     0,
                     0,
@@ -308,7 +363,7 @@ impl Canvas {
                     face.as_ptr(),
                 )
             };
-            self.compact_font.set(font);
+            slot.set(font);
         }
         if font.is_null() {
             ptr::null_mut()
@@ -325,8 +380,10 @@ impl Drop for Canvas {
             SelectObject(self.dc, self.old_font);
             DeleteObject(self.bitmap);
             DeleteObject(self.font);
-            if !self.compact_font.get().is_null() {
-                DeleteObject(self.compact_font.get());
+            for slot in &self.small_fonts {
+                if !slot.get().is_null() {
+                    DeleteObject(slot.get());
+                }
             }
             DeleteDC(self.dc);
         }
@@ -350,20 +407,23 @@ impl Frame {
         if s.len() > 512 {
             return None;
         }
-        let a = s
-            .split('|')
-            .map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()))
-            .collect::<Option<Vec<_>>>()?;
-        if a.len() != 9 && a.len() != 10 {
-            return None;
+        let mut a = [0.0; 10];
+        let mut count = 0;
+        for (i, field) in s.split('|').enumerate() {
+            *a.get_mut(i)? = field.parse::<f64>().ok().filter(|v| v.is_finite())?;
+            count += 1;
         }
-        if a.get(9)
-            .is_some_and(|v| ![-1.0, 0.0, 1.0, 2.0, 3.0].contains(v))
+        if count < 9
+            || ![-1., 0., 1., 2., 3.].contains(&a[9])
+            || ![0., 1.].contains(&a[7])
+            || ![0., 1.].contains(&a[8])
         {
             return None;
         }
         let (w, h) = (a[0] as i32, a[1] as i32);
-        Layout::new(w, h)?;
+        if a[0] != f64::from(w) || a[1] != f64::from(h) || !Layout::valid_dimensions(w, h) {
+            return None;
+        }
         if !(-1.0..=w as f64).contains(&a[2])
             || !(-1.0..=h as f64).contains(&a[3])
             || !(0.0..=1e8).contains(&a[4])
@@ -382,7 +442,7 @@ impl Frame {
             volume: a[6],
             paused: a[7] != 0.0,
             muted: a[8] != 0.0,
-            volume_feedback: a.get(9).copied().unwrap_or(0.0) as i32,
+            volume_feedback: a[9] as i32,
         })
     }
 }
@@ -409,6 +469,7 @@ pub struct Controls {
     config: String,
     last: String,
     drag: Option<Button>,
+    press_size: Option<(i32, i32)>,
     drag_second_eye: bool,
     fraction: Option<f64>,
     rendered: bool,
@@ -418,6 +479,7 @@ pub struct Controls {
     chapters: Vec<f64>,
     chapter_names: Vec<String>,
     tracks_dirty: bool,
+    heading: Option<(i32, i32, i32, Projection, usize)>,
     clearance: Option<(i32, i32, i32, Projection)>,
     languages: [String; 2],
     swapped: bool,
@@ -432,7 +494,130 @@ pub struct Controls {
     xr: bool,
 }
 impl Controls {
+    fn upload_pair(m: &Mpv, first: usize, planes: &[control_layout::Plane]) -> Result<(), String> {
+        let count = planes.len();
+        for (i, p) in planes.iter().enumerate() {
+            m.command_named(
+                "overlay-add",
+                &[
+                    ("id", (first + i).to_string()),
+                    ("x", p.x.to_string()),
+                    ("y", p.y.to_string()),
+                    ("file", format!("&{}", p.pixels.as_ptr() as usize)),
+                    ("offset", "0".into()),
+                    ("fmt", "bgra".into()),
+                    ("w", p.width.to_string()),
+                    ("h", p.height.to_string()),
+                    ("stride", (p.width * 4).to_string()),
+                ],
+            )?;
+        }
+        if count < 2 {
+            m.command(&["overlay-remove", &(first + 1).to_string()])?;
+        }
+        Ok(())
+    }
+    fn clear_heading(&mut self, m: &Mpv) -> Result<(), String> {
+        if self.heading.is_some() {
+            for id in ["57", "58"] {
+                m.command(&["overlay-remove", id])?;
+            }
+            self.heading = None;
+        }
+        Ok(())
+    }
+    fn chapter_at(&self, time: f64) -> usize {
+        self.chapters.partition_point(|start| *start <= time)
+    }
+    fn status(&self, chapter: usize) -> String {
+        let mode = if self.mode == Projection::Anaglyph {
+            std::borrow::Cow::Owned(format!(
+                "{} · {}",
+                crate::i18n::tr("Anaglifo"),
+                crate::i18n::tr(self.stereo_label)
+            ))
+        } else {
+            crate::i18n::tr(self.stereo_label)
+        };
+        if chapter == 0 {
+            mode.into_owned()
+        } else {
+            format!("{} · {} {:02}", mode, crate::i18n::tr("Capítulo"), chapter)
+        }
+    }
+    pub fn invalidate_panel(&mut self) {
+        self.last.clear();
+    }
+    // Cache the heading between chapter boundaries, including while paused.
+    fn draw_heading(&mut self, m: &Mpv, l: &Layout, f: &Frame) -> Result<(), String> {
+        if l.xr.is_some() || f.w < 640 || f.h < 340 || self.title.is_empty() {
+            return self.clear_heading(m);
+        }
+        let chapter = self.chapter_at(f.time);
+        let key = (f.w, f.h, l.panel, self.mode, chapter);
+        if self.heading == Some(key) && !self.last.is_empty() {
+            return Ok(());
+        }
+        let Some(view) = cineplayer_core::popup_geometry::Viewport::new(f.w, f.h, self.mode) else {
+            return self.clear_heading(m);
+        };
+        let pad = (l.panel / 7).max(8);
+        let font = (l.panel / 4).clamp(14, 38);
+        let status = self.status(chapter);
+        let line = font * 3 / 2;
+        let h = line * 2 + pad;
+        let mut c = Canvas::with_font(f.w * 3 / 4, h, font)?;
+        let name: Vec<u16> = self.title.encode_utf16().collect();
+        let mut size = [0; 2];
+        let ok =
+            unsafe { GetTextExtentPoint32W(c.dc, name.as_ptr(), name.len() as i32, &mut size) };
+        let detail: Vec<u16> = status.encode_utf16().collect();
+        let mut detail_size = [0; 2];
+        let measured = unsafe {
+            GetTextExtentPoint32W(c.dc, detail.as_ptr(), detail.len() as i32, &mut detail_size)
+        };
+        let w = if ok != 0 && measured != 0 {
+            (size[0].max(detail_size[0]) + 3 * pad).min(c.width)
+        } else {
+            c.width
+        };
+        c.rounded(Rect { x: 0, y: 0, w, h }, pad, [32, 18, 8, 214]);
+        c.secondary_text(pad, pad / 2, w - 2 * pad, font, &status);
+        c.draw_line(
+            Rect {
+                x: pad,
+                y: pad / 2 + font,
+                w: w - 2 * pad,
+                h: 2 * font,
+            },
+            &self.title,
+            0,
+            LineStyle::Title,
+        );
+        let rect = Rect {
+            x: l.shelf.x.max(pad),
+            y: pad,
+            w: c.width,
+            h,
+        };
+        let planes = view.project(rect, c.pixels());
+        self.heading = Some(key);
+        Self::upload_pair(m, 57, &planes)
+    }
+
+    fn cancel_gesture(&mut self) {
+        self.drag = None;
+        self.drag_origin = None;
+        self.press_size = None;
+        self.fraction = None;
+    }
+    fn check_size(&mut self, f: &Frame) {
+        if self.press_size.is_some_and(|size| size != (f.w, f.h)) {
+            self.cancel_gesture();
+        }
+    }
     pub fn chapters_changed(&mut self) {
+        self.cancel_gesture();
         self.timeline = None;
     }
     pub fn tracks_changed(&mut self) {
@@ -600,7 +785,7 @@ impl Controls {
                             w: ((r.w - 16) as f64 * (at / total).clamp(0., 1.)) as i32,
                             h: 3,
                         },
-                        [255, 183, 65, 255],
+                        ICE,
                     );
                     format!("▶  {name}   ·   {} / {}", time(at), time(total))
                 } else {
@@ -654,8 +839,9 @@ impl Controls {
         let w = m.get("osd-width")?.parse().ok()?;
         let h = m.get("osd-height")?.parse().ok()?;
         let view = cineplayer_core::popup_geometry::Viewport::new(w, h, self.mode)?;
-        let (x, y) = view.point(x as f64, y as f64)?;
-        cineplayer_core::startup::Layout::new(w, h)?.hit(x, y)
+        let layout = cineplayer_core::startup::Layout::new(w, h)?;
+        let (x, y) = view.panel_point(layout.panel, x as f64, y as f64)?;
+        layout.hit(x, y)
     }
     pub fn startup_draw(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
         if !s.startup_choice {
@@ -706,7 +892,7 @@ impl Controls {
             ..r
         };
         let title = local(l.title);
-        c.centered(title, &s.display_title);
+        c.draw_line(title, &s.display_title, 1, LineStyle::Title);
         for (i, r) in l.buttons.iter().enumerate() {
             let r = local(*r);
             c.rounded(
@@ -770,8 +956,7 @@ impl Controls {
         if self.large != s.ux.large || self.xr != s.ux.xr {
             self.xr = s.ux.xr;
             self.clearance = None;
-            self.drag = None;
-            self.fraction = None;
+            self.cancel_gesture();
             self.large = s.ux.large;
             self.canvas = None;
             self.last.clear();
@@ -779,8 +964,7 @@ impl Controls {
         let disc = s.disc.worker && s.disc.native;
         if self.disc != disc {
             self.disc = disc;
-            self.drag = None;
-            self.fraction = None;
+            self.cancel_gesture();
             self.last.clear();
         }
         let title: std::borrow::Cow<'_, str> = if s.features.status.starts_with("Esperando datos") {
@@ -797,6 +981,13 @@ impl Controls {
             self.title = title.into_owned();
             self.last.clear();
         }
+        if s.pending_load
+            || self.timeline.is_some_and(|(generation, title, _)| {
+                generation != s.generation || title != s.title
+            })
+        {
+            self.cancel_gesture();
+        }
         if !self.ready || s.pending_load {
             return Ok(());
         }
@@ -809,7 +1000,10 @@ impl Controls {
                 .into_iter()
                 .map(|(_, t, name)| (t, name))
                 .unzip();
-            self.marks = s.ux.markers(&s.source, s.title);
+            self.marks = s
+                .current_key()
+                .map(|key| s.ux.markers(key, s.title))
+                .unwrap_or_default();
             self.last.clear();
         }
         if self.packed != layout.packed() {
@@ -876,8 +1070,7 @@ impl Controls {
                 "user-data/enigmax-glasses",
                 &(self.glasses as u8).to_string(),
             )?;
-            self.drag = None;
-            self.fraction = None;
+            self.cancel_gesture();
             self.last.clear();
         }
 
@@ -887,12 +1080,12 @@ impl Controls {
         self.rendered = false;
         self.clearance = None;
         crate::subtitle_clearance::controls(m, None)?;
+        self.clear_heading(m)?;
         for id in [61, 62] {
             m.command(&["overlay-remove", &id.to_string()])?;
         }
         self.last.clear();
-        self.drag = None;
-        self.fraction = None;
+        self.cancel_gesture();
         Ok(())
     }
     fn adapt(&self, l: &mut Layout) {
@@ -911,6 +1104,7 @@ impl Controls {
     }
     pub fn draw(&mut self, m: &Mpv, body: &str) -> Result<(), String> {
         let f = Frame::parse(body).ok_or("Estado de controles no válido")?;
+        self.check_size(&f);
         let mut l = Layout::presentation(f.w, f.h, self.disc, self.large, self.xr, self.mode)
             .ok_or("Tamaño de controles no válido")?;
         self.adapt(&mut l);
@@ -953,7 +1147,7 @@ impl Controls {
             None
         };
         let key = format!(
-            "{}x{}/{:?}/{:?}/{:?}/{}/{}/{}/{}/{}/{}/{} /{preview:?}",
+            "{}x{}/{:?}/{:?}/{:?}/{}/{}/{}/{}/{}/{}/{} /{preview:?}/{}",
             f.w,
             f.h,
             self.mode,
@@ -965,7 +1159,8 @@ impl Controls {
             (volume * 1000.0) as u32,
             f.paused,
             f.muted,
-            f.volume_feedback
+            f.volume_feedback,
+            self.chapter_at(f.time)
         );
         if key == self.last {
             return Ok(());
@@ -988,19 +1183,30 @@ impl Controls {
         } else {
             String::new()
         };
-        let c = self.canvas.as_mut().ok_or("No hay lienzo de controles")?;
-        c.clear(&l);
-        // Hints share the title row so that the transport remains unobstructed.
-        let mut caption = if hint.is_empty() {
+        self.draw_heading(m, &l, &f)?;
+        let mut is_title = hint.is_empty() && f.volume_feedback == 0;
+        let mut caption = if !hint.is_empty() {
+            std::borrow::Cow::Owned(hint)
+        } else if self.heading.is_some() {
+            std::borrow::Cow::Borrowed("")
+        } else if self.title.is_empty() || l.shelf.w < 360 {
             std::borrow::Cow::Borrowed(self.title.as_str())
         } else {
-            std::borrow::Cow::Owned(hint)
+            std::borrow::Cow::Owned(format!(
+                "{}  ·  {}",
+                self.status(self.chapter_at(f.time)),
+                self.title
+            ))
         };
+        let c = self.canvas.as_mut().ok_or("No hay lienzo de controles")?;
+        c.clear(&l);
         let mut texts: Vec<(i32, i32, String)> = Vec::new();
         for (button, r) in &l.regions {
             let bright = if hover == Some(*button) { 255 } else { 238 };
-            if hover == Some(*button) && !matches!(button, Button::Seek | Button::Volume) {
-                c.rounded(*r, (l.size / 6).max(4), [185, 100, 25, 235]);
+            if hover == Some(*button)
+                && !matches!(button, Button::Seek | Button::Volume | Button::DiscMenu)
+            {
+                c.rounded(*r, (l.size / 6).max(4), FOCUS);
             }
             let cy = r.y + r.h / 2;
             match button {
@@ -1086,7 +1292,7 @@ impl Controls {
                         h: 4,
                     };
                     c.rect(line, 86);
-                    c.rect(Rect { w: filled, ..line }, 230);
+                    c.color_rect(Rect { w: filled, ..line }, ICE);
                     c.rounded(
                         Rect {
                             x: r.x + filled - 5,
@@ -1110,9 +1316,9 @@ impl Controls {
                         },
                         radius,
                         if hover == Some(*button) {
-                            [255, 209, 120, 255]
+                            [255; 4]
                         } else {
-                            [250; 4]
+                            ICE
                         },
                     );
                     let d = (radius / 2).max(3);
@@ -1192,8 +1398,26 @@ impl Controls {
                         "10↷"
                     },
                 ),
-                Button::DiscMenu if l.xr.is_some() => c.centered(*r, "BD"),
-                Button::DiscMenu => texts.push((r.x + r.w / 8, cy - l.panel / 10, "BD".into())),
+                Button::DiscMenu => {
+                    let border = (r.h / 26).max(1);
+                    let radius = (r.h / 4).max(3);
+                    c.rounded(*r, radius, ICE);
+                    c.rounded(
+                        Rect {
+                            x: r.x + border,
+                            y: r.y + border,
+                            w: r.w - 2 * border,
+                            h: r.h - 2 * border,
+                        },
+                        radius - border,
+                        if hover == Some(*button) {
+                            [191, 106, 16, 255]
+                        } else {
+                            [122, 66, 21, 255]
+                        },
+                    );
+                    c.centered(*r, "BD");
+                }
                 Button::Stereo => c.centered(
                     *r,
                     match self.mode {
@@ -1432,6 +1656,7 @@ impl Controls {
         ) = hover
             && f.volume_feedback == 0
         {
+            is_title = false;
             caption = crate::i18n::tr(match button {
                 Button::Info => "Información de audio y vídeo",
                 Button::DiscMenu => "Menú del disco",
@@ -1474,49 +1699,42 @@ impl Controls {
             };
             caption = std::borrow::Cow::Owned(crate::i18n::tr(&label).into_owned());
         }
-        if l.xr.is_some() {
-            c.centered(
+        let (area, align) = if l.xr.is_some() {
+            (
                 Rect {
                     x: l.shelf.x + l.size,
                     y: 2,
                     w: l.shelf.w - 2 * l.size,
                     h: l.size * 3 / 4,
                 },
-                &caption,
-            );
+                1,
+            )
         } else {
-            c.literal_text_clipped(
-                l.shelf.x + l.panel / 7,
-                2,
-                l.shelf.w - l.panel * 2 / 7,
-                l.panel * 24 / 100,
-                &caption,
-            );
-        }
+            (
+                Rect {
+                    x: l.shelf.x + l.panel / 7,
+                    y: l.panel / 18,
+                    w: l.shelf.w - l.panel * 2 / 7,
+                    h: l.panel * 24 / 100,
+                },
+                0,
+            )
+        };
+        c.draw_line(
+            area,
+            &caption,
+            align,
+            if is_title {
+                LineStyle::Title
+            } else {
+                LineStyle::Label
+            },
+        );
         for (x, y, text) in texts {
             c.text(x, y, &text);
         }
         let planes = control_layout::project(c.pixels(), &l, self.mode, self.glasses);
-        let count = planes.len();
-        for (i, p) in planes.iter().enumerate() {
-            m.command_named(
-                "overlay-add",
-                &[
-                    ("id", (61 + i).to_string()),
-                    ("x", p.x.to_string()),
-                    ("y", p.y.to_string()),
-                    ("file", format!("&{}", p.pixels.as_ptr() as usize)),
-                    ("offset", "0".into()),
-                    ("fmt", "bgra".into()),
-                    ("w", p.width.to_string()),
-                    ("h", p.height.to_string()),
-                    ("stride", (p.width * 4).to_string()),
-                ],
-            )?;
-        }
-        if count < 2 {
-            m.command(&["overlay-remove", "62"])?;
-        }
+        Self::upload_pair(m, 61, &planes)?;
         self.last = key;
         self.rendered = true;
         Ok(())
@@ -1537,16 +1755,23 @@ impl Controls {
         Some(raw)
     }
     pub fn input(&mut self, m: &Mpv, kind: &str, body: &str) -> Result<Input, String> {
-        let f = Frame::parse(body).ok_or("Entrada de controles no válida")?;
+        // Cancellation must also work during minimize, before valid dimensions return.
+        if kind == "cancel" {
+            self.cancel_gesture();
+            return Ok(Input::None);
+        }
+        let Some(f) = Frame::parse(body) else {
+            self.cancel_gesture();
+            return Err("Entrada de controles no válida".into());
+        };
+        self.check_size(&f);
         let mut l = Layout::presentation(f.w, f.h, self.disc, self.large, self.xr, self.mode)
             .ok_or("Tamaño de controles no válido")?;
         self.adapt(&mut l);
         match kind {
-            "cancel" => {
-                self.drag = None;
-                self.fraction = None;
-            }
             "down" => {
+                self.cancel_gesture();
+                self.press_size = Some((f.w, f.h));
                 let hit = l.hit(self.mode, f.x, f.y);
                 if hit.is_none()
                     && l.width >= 600
@@ -1582,6 +1807,7 @@ impl Controls {
                 }
             }
             "up" => {
+                self.press_size = None;
                 let pressed = self.drag.take();
                 let hit = l.hit(self.mode, f.x, f.y);
                 // Release can arrive before the last throttled mouse_move.
@@ -1657,6 +1883,214 @@ fn time(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_gestures_do_not_cross_resizes_and_media_generations() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut s = State::new(temp.path(), true);
+        let m = Mpv::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("libmpv-2.dll")).unwrap();
+        for (k, v) in [
+            ("vo", "null"),
+            ("ao", "null"),
+            ("config", "no"),
+            ("idle", "yes"),
+        ] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        m.command(&[
+            "load-script",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/enigmax_controls.lua")
+                .to_str()
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut c = Controls::default();
+        c.ready();
+        s.source = "source1.mkv".into();
+        s.generation = 1;
+        c.sync(&m, &s).unwrap();
+        let press = |w| {
+            let l = Layout::new(w, 540).unwrap();
+            let r = l
+                .regions
+                .iter()
+                .find(|(b, _)| *b == Button::Seek)
+                .unwrap()
+                .1;
+            format!(
+                "{w}|540|{}|{}|40|120|62|0|0",
+                r.x + r.w / 3,
+                l.panel_top() + r.y + r.h / 2
+            )
+        };
+        c.input(&m, "down", &press(960)).unwrap();
+        assert_eq!(c.drag, Some(Button::Seek));
+        c.input(&m, "move", &press(1380)).unwrap();
+        let resized = c.drag;
+        c.input(&m, "down", &press(960)).unwrap();
+        s.generation += 1;
+        s.source = "source2.mkv".into();
+        c.sync(&m, &s).unwrap();
+        assert_eq!((resized, c.drag, c.fraction), (None, None, None));
+    }
+    #[test]
+    fn bd_visible_pixels_and_cancelled_clicks_follow_the_same_session() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        for (k, v) in [
+            ("config", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+        ] {
+            m.option(k, v).unwrap();
+        }
+        m.init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::new(dir.path(), true);
+        s.disc.worker = true;
+        let mut c = Controls::default();
+        for (w, h) in [(680, 380), (961, 541), (1920, 1080), (3840, 2160)] {
+            for xr in [false, true] {
+                for large in [false, true] {
+                    s.ux.xr = xr;
+                    s.ux.large = large;
+                    s.disc.native = true;
+                    c.sync(&m, &s).unwrap();
+                    let l = Layout::presentation(w, h, true, large, xr, Projection::Mono).unwrap();
+                    let r = l
+                        .regions
+                        .iter()
+                        .find(|(b, _)| *b == Button::DiscMenu)
+                        .unwrap()
+                        .1;
+                    let at = |x, y| format!("{w}|{h}|{x}|{y}|60|7200|65|0|0");
+                    let click = at(
+                        l.panel_left() + r.x + r.w / 2,
+                        l.panel_top() + r.y + r.h / 2,
+                    );
+                    let absent = at(-1, -1);
+                    for (hover, body) in [(false, &absent), (true, &click)] {
+                        c.draw(&m, body).unwrap();
+                        let pixels = c.canvas.as_mut().unwrap().pixels();
+                        let mut outline = 0;
+                        let mut text = 0;
+                        for y in r.y..r.y + r.h {
+                            for x in r.x..r.x + r.w {
+                                let i = ((y * l.width + x) * 4) as usize;
+                                let rgb = &pixels[i..i + 3];
+                                outline += usize::from(rgb == &ICE[..3]);
+                                text += usize::from(rgb.iter().all(|n| *n > 190));
+                            }
+                        }
+                        assert!(
+                            outline > r.w as usize && text > 3,
+                            "{w} {xr} {large} {outline} {text}"
+                        );
+                        if !large && let Some(dest) = std::env::var_os("ENIGMAX_BD_AUDIT") {
+                            std::fs::write(
+                                std::path::PathBuf::from(dest)
+                                    .join(format!("{w}-{xr}-{hover}-{}-{}.bgra", l.width, l.panel)),
+                                pixels,
+                            )
+                            .unwrap();
+                        }
+                    }
+                    c.input(&m, "down", &click).unwrap();
+                    assert!(matches!(
+                        c.input(&m, "up", &click).unwrap(),
+                        Input::DiscMenu
+                    ));
+                    c.input(&m, "down", &click).unwrap();
+                    assert!(matches!(c.input(&m, "up", &absent).unwrap(), Input::None));
+                    c.input(&m, "down", &click).unwrap();
+                    s.disc.native = false;
+                    c.sync(&m, &s).unwrap();
+                    s.disc.native = true;
+                    c.sync(&m, &s).unwrap();
+                    assert!(matches!(c.input(&m, "up", &click).unwrap(), Input::None));
+                    c.input(&m, "down", &click).unwrap();
+                    c.input(&m, "cancel", "").unwrap();
+                    assert!(
+                        matches!(c.input(&m, "up", &click).unwrap(), Input::None),
+                        "stale press"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn malformed_transport_fields_never_reach_the_renderer() {
+        let base = ["1920", "1080", "-1", "-1", "0", "30", "50", "0", "0", "0"];
+        for i in 0..base.len() {
+            for v in ["NaN", "-inf", "1e500", "", "🟦", "1\0"] {
+                let mut row = base;
+                row[i] = v;
+                assert!(Frame::parse(&row.join("|")).is_none());
+            }
+        }
+        for i in [0, 1, 7, 8] {
+            let mut row = base;
+            row[i] = if i < 2 { "1920.5" } else { "-5" };
+            assert!(Frame::parse(&row.join("|")).is_none(), "{i}");
+        }
+        assert!(Frame::parse(&base[..9].join("|")).is_some());
+        assert!(Frame::parse(&base.join("|")).is_some());
+    }
+    #[test]
+    fn visual_chapter_status_uses_current_language_and_no_future_chapters() {
+        let folder = tempfile::tempdir().unwrap();
+        let wanted = [
+            "Chapter",
+            "Capítulo",
+            "Capítol",
+            "Kapitulua",
+            "Capítulo",
+            "Capítulo",
+            "Chapitre",
+            "Kapitel",
+            "Capitolo",
+        ];
+        let c = Controls {
+            chapters: vec![0.1, 0.2, 0.5],
+            mode: Projection::Sbs,
+            stereo_label: "Full SBS",
+            ..Default::default()
+        };
+        for (index, word) in wanted.into_iter().enumerate() {
+            crate::i18n::save(folder.path(), index).unwrap();
+            crate::i18n::load(folder.path());
+            assert_eq!(c.status(c.chapter_at(0.09)), "Full SBS");
+            assert_eq!(c.status(c.chapter_at(0.2)), format!("Full SBS · {word} 02"));
+            assert_eq!(
+                c.status(c.chapter_at(0.11)),
+                format!("Full SBS · {word} 01")
+            );
+        }
+    }
+    #[test]
+    fn long_menu_label_wraps_without_drawing_into_adjacent_rows() {
+        let mut canvas = Canvas::with_font(320, 96, 16).unwrap();
+        assert!(canvas.menu_label(
+            28,
+            24,
+            202,
+            32,
+            "Automatisch (HDR bei Unterstützung durch Windows und Bildschirm)"
+        ));
+        let pixels = canvas.pixels();
+        for (y, row) in pixels.as_chunks::<{ 320 * 4 }>().0.iter().enumerate() {
+            if !(24..56).contains(&y) {
+                assert!(row.iter().all(|v| *v == 0));
+            } else {
+                assert!(row[..28 * 4].iter().chain(&row[230 * 4..]).all(|v| *v == 0));
+            }
+        }
+        assert!(pixels[24 * 1280..40 * 1280].iter().any(|v| *v != 0));
+        assert!(pixels[40 * 1280..56 * 1280].iter().any(|v| *v != 0));
+    }
     #[test]
     fn disc_controls_follow_the_session_and_dispatch_the_shared_hit_region() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

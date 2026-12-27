@@ -63,7 +63,7 @@ static LRESULT CALLBACK m_procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp,
         MEASUREITEMSTRUCT *mi=(MEASUREITEMSTRUCT*)lp;
         CineMenuItem *i=mi->CtlType==ODT_MENU?m_item(mi->itemData):NULL;
         if(i) {
-            HDC dc=GetDC(window);HGDIOBJ old=SelectObject(dc,m_theme.normal);
+            HDC dc=GetDC(window);HGDIOBJ old=SelectObject(dc,i->back?m_theme.back_font:m_theme.normal);
             RECT r={0};DrawTextW(dc,i->label,-1,&r,DT_CALCRECT|DT_NOPREFIX|DT_EXPANDTABS);
             SelectObject(dc,old);ReleaseDC(window,dc);
             mi->itemWidth=(UINT)min(m_px(580),max(m_px(220),r.right+m_px(66)));
@@ -80,39 +80,48 @@ static LRESULT CALLBACK m_procedure(HWND window,UINT msg,WPARAM wp,LPARAM lp,
             FillRect(dc,&r,m_theme.background);
             if(i->back) {
                 RECT back=r;InflateRect(&back,-m_px(5),-m_px(4));
-                HBRUSH b=CreateSolidBrush(selected?RGB(73,88,88):RGB(47,62,63));FillRect(dc,&back,b);DeleteObject(b);
+                HGDIOBJ ob=SelectObject(dc,GetStockObject(DC_BRUSH)),op=SelectObject(dc,GetStockObject(NULL_PEN));
+                COLORREF saved=SetDCBrushColor(dc,selected?RGB(32,69,104):RGB(22,51,78));
+                RoundRect(dc,back.left,back.top,back.right,back.bottom,m_px(10),m_px(10));
+                SetDCBrushColor(dc,saved);SelectObject(dc,op);SelectObject(dc,ob);
             }
             if(i->type&MFT_SEPARATOR) {
                 RECT rule={r.left+m_px(12),(r.top+r.bottom)/2,r.right-m_px(12),(r.top+r.bottom)/2+1};
-                HBRUSH b=CreateSolidBrush(RGB(58,63,67));FillRect(dc,&rule,b);DeleteObject(b);return TRUE;
+                HBRUSH b=CreateSolidBrush(RGB(46,66,85));FillRect(dc,&rule,b);DeleteObject(b);return TRUE;
             }
-            if(selected) {
+            if(selected || (di->itemState&ODS_CHECKED)) {
                 RECT hover=r;InflateRect(&hover,-m_px(5),-m_px(2));
-                HBRUSH b=CreateSolidBrush(RGB(49,55,59));
+                HBRUSH b=(HBRUSH)GetStockObject(DC_BRUSH);
+                COLORREF saved=SetDCBrushColor(dc,selected?RGB(32,69,104):RGB(19,56,98));
                 HGDIOBJ ob=SelectObject(dc,b),op=SelectObject(dc,GetStockObject(NULL_PEN));
                 RoundRect(dc,hover.left,hover.top,hover.right,hover.bottom,m_px(8),m_px(8));
-                SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(b);
+                if(di->itemState&ODS_CHECKED) {
+                    RECT stripe={hover.left,hover.top+m_px(4),hover.left+m_px(3),hover.bottom-m_px(4)};
+                    SetDCBrushColor(dc,RGB(135,213,255));FillRect(dc,&stripe,b);
+                }
+                SetDCBrushColor(dc,saved);SelectObject(dc,ob);SelectObject(dc,op);
             }
             RECT label={r.left+m_px(32),r.top,r.right-m_px(30),r.bottom};
             const wchar_t *second=wcschr(i->label,L'\n');
             HGDIOBJ old=SelectObject(dc,i->back?m_theme.back_font:m_theme.normal);SetBkMode(dc,TRANSPARENT);
             SetTextColor(dc,disabled?RGB(161,170,174):RGB(237,240,242));
             if(second) {
+                label.left=r.left+m_px(16);label.right=r.right-m_px(38);
                 label.top+=m_px(6);label.bottom=label.top+m_px(23);
                 DrawTextW(dc,i->label,(int)(second-i->label),&label,DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-                SelectObject(dc,m_theme.small);SetTextColor(dc,RGB(160,171,177));
+                SelectObject(dc,m_theme.small);SetTextColor(dc,disabled?RGB(144,157,166):RGB(177,210,239));
                 label.top+=m_px(25);label.bottom=r.bottom;
                 DrawTextW(dc,second+1,-1,&label,DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
             } else DrawTextW(dc,i->label,-1,&label,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_EXPANDTABS|DT_END_ELLIPSIS);
             SelectObject(dc,old);
             if(di->itemState&ODS_CHECKED) {
-                HPEN pen=CreatePen(PS_SOLID,max(1,m_px(2)),RGB(149,219,201));HGDIOBJ op=SelectObject(dc,pen);
-                int x=r.left+m_px(12),cy=(r.top+r.bottom)/2;
+                HPEN pen=CreatePen(PS_SOLID,max(1,m_px(2)),RGB(135,213,255));HGDIOBJ op=SelectObject(dc,pen);
+                int x=second && !i->submenu?r.right-m_px(27):r.left+m_px(12),cy=(r.top+r.bottom)/2;
                 line(dc,x,cy,x+m_px(4),cy+m_px(4));line(dc,x+m_px(4),cy+m_px(4),x+m_px(12),cy-m_px(5));
                 SelectObject(dc,op);DeleteObject(pen);
             }
             if(i->submenu) {
-                HPEN pen=CreatePen(PS_SOLID,max(1,m_px(1)),RGB(175,189,196));HGDIOBJ op=SelectObject(dc,pen);
+                HPEN pen=CreatePen(PS_SOLID,max(1,m_px(1)),RGB(177,210,239));HGDIOBJ op=SelectObject(dc,pen);
                 int x=r.right-m_px(15),cy=(r.top+r.bottom)/2;
                 line(dc,x-m_px(4),cy-m_px(4),x,cy);line(dc,x,cy,x-m_px(4),cy+m_px(4));
                 SelectObject(dc,op);DeleteObject(pen);
@@ -193,7 +202,7 @@ void cine_menu_begin(HMENU menu,HWND host,HWND owner,const wchar_t *back) {
     m_theme.root=menu;m_theme.active=menu;
     m_theme.normal=font(m_px(15),400);m_theme.small=font(m_px(12),400);
     m_theme.back_font=font(m_px(18),600);
-    m_theme.background=CreateSolidBrush(RGB(27,31,34));
+    m_theme.background=CreateSolidBrush(RGB(11,20,33));
     if(!m_theme.normal || !m_theme.small || !m_theme.back_font || !m_theme.background || !m_decorate(menu,0)){cine_menu_end();return;}
     m_theme.input_hook=SetWindowsHookExW(WH_MSGFILTER,m_input,NULL,GetCurrentThreadId());
     m_theme.host=host;

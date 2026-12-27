@@ -107,11 +107,11 @@ impl Layout {
         ));
         for b in [
             PreviousChapter,
+            Chapters,
+            NextChapter,
             Back,
             Play,
             Forward,
-            NextChapter,
-            Chapters,
             Mute,
             Volume,
             DiscMenu,
@@ -131,6 +131,7 @@ impl Layout {
                 Back | Forward => size * 3 / 2,
                 Stereo => size * 2,
                 Volume => size * 4,
+                DiscMenu => size * 5 / 3,
                 Audio | Subtitles => size * 3,
                 _ => size,
             };
@@ -164,8 +165,21 @@ impl Layout {
         l.center_rows();
         Some(l)
     }
+    fn panel_rect(&self) -> Rect {
+        Rect {
+            x: self.panel_left(),
+            y: self.panel_top(),
+            w: self.width,
+            h: self.panel,
+        }
+    }
     pub fn panel_left(&self) -> i32 {
         self.xr.map_or(0, |v| (v.width - self.width) / 2)
+    }
+    pub fn transport_height(height: i32, large: bool) -> i32 {
+        ((height as f64 * if large { 0.135 } else { 0.1 }).round() as i32)
+            .clamp(if large { 120 } else { 88 }, if large { 216 } else { 160 })
+            .min(height)
     }
     pub fn panel_top(&self) -> i32 {
         if self.xr.is_some() {
@@ -178,7 +192,7 @@ impl Layout {
         if self.xr.is_none() {
             return;
         }
-        let gap = self.size / 4;
+        let gap = self.size / 5;
         for y in [self.size * 3 / 2, self.size * 11 / 4] {
             let span = self
                 .regions
@@ -187,8 +201,23 @@ impl Layout {
                 .map(|(_, r)| r.w + gap)
                 .sum::<i32>()
                 - gap;
-            let mut x = (self.width - span) / 2;
-            for (_, r) in self.regions.iter_mut().filter(|(_, r)| r.y == y) {
+            let extra = (self.width - span).max(0).min(self.size) / 3;
+            let boundary = |b: Button| {
+                matches!(
+                    b,
+                    Button::Back | Button::Mute | Button::Swap | Button::Audio | Button::Options
+                )
+            };
+            let spaces = self
+                .regions
+                .iter()
+                .filter(|(b, r)| r.y == y && boundary(*b))
+                .count() as i32;
+            let mut x = (self.width - span - spaces * extra) / 2;
+            for (button, r) in self.regions.iter_mut().filter(|(_, r)| r.y == y) {
+                if boundary(*button) {
+                    x += extra;
+                }
                 r.x = x;
                 x += r.w + gap;
             }
@@ -201,13 +230,14 @@ impl Layout {
     pub fn with_disc(width: i32, height: i32, disc: bool) -> Option<Self> {
         Self::with_preferences(width, height, disc, false)
     }
+    pub fn valid_dimensions(width: i32, height: i32) -> bool {
+        (160..=8192).contains(&width) && (100..=8192).contains(&height)
+    }
     pub fn with_preferences(width: i32, height: i32, disc: bool, large: bool) -> Option<Self> {
-        if !(160..=8192).contains(&width) || !(100..=8192).contains(&height) {
+        if !Self::valid_dimensions(width, height) {
             return None;
         }
-        let panel = ((height as f64 * if large { 0.135 } else { 0.1 }).round() as i32)
-            .clamp(if large { 120 } else { 88 }, if large { 216 } else { 160 })
-            .min(height);
+        let panel = Self::transport_height(height, large);
         let size = (panel * 32 / 100).max(24).min(
             (width
                 / if width >= 600 {
@@ -222,11 +252,11 @@ impl Layout {
         let inset = if large && width >= 960 {
             width / 15
         } else {
-            (width / 60).clamp(8, 36)
+            (width / 36).clamp(8, 96)
         };
         let padding = (panel / 7).min(width / 24).max(4);
         let margin = inset + padding;
-        let gap = (size / 5).max(6);
+        let gap = (size / 5).max(4);
         let row = panel * 56 / 100;
         let time_space = if width >= 600 { size * 3 } else { 0 };
         let seek = Rect {
@@ -280,7 +310,7 @@ impl Layout {
             x += size + gap;
         }
         let mut right = width - margin;
-        if width >= 600 {
+        if width >= 480 {
             for button in [Button::Back, Button::Forward] {
                 regions.push((
                     button,
@@ -356,7 +386,7 @@ impl Layout {
                 },
             ));
             x += size + gap;
-            let volume_width = (right - x - gap).clamp(40, 160);
+            let volume_width = (right - x - gap).clamp(40, (size * 4).clamp(60, 160));
             regions.push((
                 Button::Volume,
                 Rect {
@@ -368,10 +398,10 @@ impl Layout {
             ));
         }
         // Preserve the same coordinates for drawing, hit testing and popup anchoring.
-        if width >= 800 {
+        if width >= 480 {
             use Button::*;
-            let left = [Mute, Volume, DiscMenu, Chapters];
-            let center = [PreviousChapter, Back, Play, Forward, NextChapter];
+            let left = [Mute, Volume, DiscMenu];
+            let center = [PreviousChapter, Chapters, NextChapter, Back, Play, Forward];
             let end = [
                 Info, Swap, Parallax, Stereo, Audio, Subtitles, Options, Fullscreen,
             ];
@@ -385,7 +415,10 @@ impl Layout {
             let (lw, cw, rw) = (span(&left), span(&center), span(&end));
             let right_start = width - margin - rw + gap;
             if margin + lw + cw <= right_start {
-                let middle = ((width - cw + gap) / 2).clamp(margin + lw, right_start - cw);
+                let chapters = span(&[PreviousChapter, Chapters, NextChapter]);
+                // Keep pause on the centre line whenever both side groups fit.
+                let middle =
+                    ((width - cw + gap - chapters) / 2).clamp(margin + lw, right_start - cw);
                 for (group, mut pos) in [
                     (&left[..], margin),
                     (&center[..], middle),
@@ -399,6 +432,35 @@ impl Layout {
                     }
                 }
             }
+        }
+        // A disc is a separate action, never part of the volume slider.
+        // Consume unused space first. Keep all transport and chapter targets.
+        if disc && width >= 480 {
+            let bd = regions.iter().position(|(id, _)| *id == Button::DiscMenu)?;
+            let r = regions[bd].1;
+            let right_edge = r.x + r.w;
+            let free = (regions
+                .iter()
+                .filter(|(id, b)| *id != Button::Seek && b.x >= right_edge)
+                .map(|(_, b)| b.x)
+                .min()
+                .unwrap_or(width - margin)
+                - right_edge
+                - gap)
+                .max(0);
+            let mut separation = 0;
+            let mut reclaim = 0;
+            if let Some((_, vol)) = regions
+                .iter_mut()
+                .find(|(id, v)| *id == Button::Volume && v.x < r.x)
+            {
+                separation = size / 2;
+                reclaim = (size + separation - free).clamp(0, (vol.w - 48).max(0));
+                vol.w -= reclaim;
+                separation = separation.min(free + reclaim);
+            }
+            regions[bd].1.x += separation - reclaim;
+            regions[bd].1.w += (free + reclaim - separation).min(size);
         }
         Some(Self {
             width,
@@ -436,7 +498,7 @@ impl Layout {
     }
     pub fn point(&self, p: Projection, x: f64, y: f64) -> Option<(f64, f64)> {
         if let Some(view) = &self.xr {
-            let (u, v) = view.point(x, y)?;
+            let (u, v) = view.panel_point(self.panel_rect(), x, y)?;
             let u = u - self.panel_left() as f64;
             let v = v - self.panel_top() as f64;
             return self.shelf.contains(u, v).then_some((u, v));
@@ -513,7 +575,8 @@ impl Layout {
         let x = if let Some(view) = &self.xr {
             let eyes = view.eyes();
             let eye = eyes.get(usize::from(second_eye)).unwrap_or(&eyes[0]);
-            (x - eye.x as f64) * view.width as f64 / eye.w as f64 - self.panel_left() as f64
+            let r = view.projected_rect(*eye, self.panel_rect());
+            (x - r.x as f64) * self.width as f64 / r.w as f64
         } else if p == Projection::FramePack {
             let r = self.framepack_panels()[0];
             (x - r.x as f64 - depth_shift(self.width, r.w, second_eye) as f64) * self.width as f64
@@ -558,15 +621,7 @@ pub fn project(source: &[u8], layout: &Layout, p: Projection, g: Glasses) -> Vec
         return Vec::new();
     }
     if let Some(view) = &layout.xr {
-        return view.project(
-            Rect {
-                x: layout.panel_left(),
-                y: layout.panel_top(),
-                w: layout.width,
-                h: layout.panel,
-            },
-            source,
-        );
+        return view.project(layout.panel_rect(), source);
     }
     let make = |width: usize, height: usize, _eye: Option<bool>, _ana: bool| {
         if width == w && height == h {
@@ -696,6 +751,43 @@ pub fn anaglyph_hud(source: &[u8], width: i32, height: i32, g: Glasses) -> Vec<u
 #[cfg(test)]
 mod tests {
     #[test]
+    fn bd_sweep_checks_spacing_and_both_edges_at_every_width() {
+        use Button::*;
+        for w in 160..=8192 {
+            for large in [false, true] {
+                for h in [100, (w * 9 / 16).max(100), 2160] {
+                    let l = Layout::with_preferences(w, h, true, large).unwrap();
+                    let find = |id| l.regions.iter().find(|(b, _)| *b == id).map(|p| p.1);
+                    let bd = find(DiscMenu).unwrap();
+                    assert!(bd.x >= 0 && bd.x + bd.w <= w && bd.w >= l.size);
+                    for (id, r) in &l.regions {
+                        if *id != DiscMenu {
+                            assert!(
+                                r.x + r.w <= bd.x || r.x >= bd.x + bd.w || r.y + r.h <= bd.y,
+                                "{w} {h} {large} {id:?}"
+                            );
+                        }
+                    }
+                    let y = f64::from(l.panel_top() + bd.y + bd.h / 2);
+                    for x in [bd.x, bd.x + bd.w - 1] {
+                        assert_eq!(l.hit(Projection::Mono, f64::from(x), y), Some(DiscMenu));
+                    }
+                    if let Some(v) = find(Volume) {
+                        let space = bd.x - v.x - v.w;
+                        assert!(
+                            space >= l.size / 3 && v.w >= 40,
+                            "{w} {h} {large}: {space} vs {}",
+                            l.size
+                        );
+                        for x in [v.x + v.w, bd.x - 1] {
+                            assert_eq!(l.hit(Projection::Mono, f64::from(x), y), None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn xr_transport_and_pointer_are_aligned_in_both_eyes() {
         use super::*;
         for (w, h, p) in [
@@ -717,7 +809,8 @@ mod tests {
                 assert_eq!(l.panel_top() + l.panel / 2, l.height * 64 / 100);
                 assert_eq!(l.width, l.xr.unwrap().width * 55 / 100);
                 assert!(l.panel_top() + l.panel <= l.height * 81 / 100);
-                for (i, e) in l.xr.as_ref().unwrap().eyes().iter().enumerate() {
+                let mask = vec![0; (l.width * l.panel * 4) as usize];
+                for (i, e) in project(&mask, &l, p, Glasses::RedCyan).iter().enumerate() {
                     for &(b, r) in &l.regions {
                         assert!(
                             r.x >= l.shelf.x
@@ -726,11 +819,10 @@ mod tests {
                         );
                         let x = |t: f64| {
                             e.x as f64
-                                + ((l.panel_left() + r.x) as f64 + t * r.w as f64) * e.w as f64
-                                    / l.xr.unwrap().width as f64
+                                + (r.x as f64 + t * r.w as f64) * e.width as f64 / l.width as f64
                         };
-                        let y = e.y as f64
-                            + (l.panel_top() + r.y + r.h / 2) as f64 * e.h as f64 / l.height as f64;
+                        let y =
+                            e.y as f64 + (r.y + r.h / 2) as f64 * e.height as f64 / l.panel as f64;
                         assert_eq!(l.hit(p, x(0.5), y), Some(b));
                         if matches!(b, Button::Volume | Button::Seek) {
                             for t in [0., 0.1, 0.5, 0.95, 1.] {
@@ -812,6 +904,48 @@ mod tests {
         }
     }
     #[test]
+    fn chapter_cluster_and_stereo_cluster_survive_resizing() {
+        use Button::*;
+        for w in (480..=4096).step_by(7) {
+            for xr in [false, true] {
+                for large in [false, true] {
+                    let l = Layout::presentation(
+                        w,
+                        (w * 9 / 16).max(300),
+                        true,
+                        large,
+                        xr,
+                        Projection::Sbs,
+                    )
+                    .unwrap();
+                    for group in [
+                        [PreviousChapter, Chapters, NextChapter],
+                        [Back, Play, Forward],
+                        [Swap, Parallax, Stereo],
+                    ] {
+                        let rects =
+                            group.map(|b| l.regions.iter().find(|(k, _)| *k == b).map(|p| p.1));
+                        if w < 800 && group[0] == Swap && !xr {
+                            continue;
+                        }
+                        let [a, b, c] = rects.map(|r| {
+                            r.unwrap_or_else(|| panic!("{group:?} width={w} large={large} xr={xr}"))
+                        });
+                        assert!(
+                            a.x >= 0
+                                && a.x + a.w <= b.x
+                                && b.x + b.w <= c.x
+                                && c.x + c.w <= l.width
+                                && a.y == b.y
+                                && b.y == c.y,
+                            "{w} {group:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn cinema_transport_order_and_center_are_stable() {
         for (w, h) in [(1280, 720), (1920, 1080), (3840, 2160), (2560, 1080)] {
             for disc in [true, false] {
@@ -821,12 +955,12 @@ mod tests {
                 let row = [
                     Mute,
                     Volume,
-                    Chapters,
                     PreviousChapter,
+                    Chapters,
+                    NextChapter,
                     Back,
                     Play,
                     Forward,
-                    NextChapter,
                     Info,
                     Swap,
                     Parallax,
@@ -1127,6 +1261,38 @@ mod tests {
                                 || b.y + b.h <= a.y,
                             "{button:?} overlaps {other:?} at {width}x{height}"
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn xr_pointer_samples_the_projected_pixel_and_drag_in_both_eyes() {
+    use Projection::*;
+    for (w, h) in [(401, 229), (801, 453), (1919, 1079), (3840, 1080)] {
+        for p in [Mono, Sbs, Ou, FramePack, Anaglyph] {
+            let l = Layout::presentation(w, h, false, false, true, p).unwrap();
+            let mask = vec![0; (l.width * l.panel * 4) as usize];
+            for (eye, r) in project(&mask, &l, p, Glasses::RedCyan).iter().enumerate() {
+                for y in 0..r.height {
+                    for x in (0..r.width).step_by(5) {
+                        let u = (x * l.width / r.width) as f64;
+                        let v = (y * l.panel / r.height) as f64;
+                        let px = (x + r.x) as f64;
+                        let py = (y + r.y) as f64;
+                        let expected = l
+                            .regions
+                            .iter()
+                            .find(|(_, a)| a.contains(u, v))
+                            .map(|(b, _)| *b);
+                        assert_eq!(l.hit(p, px, py), expected);
+                        if expected == Some(Button::Seek) {
+                            let a = l.fraction(Button::Seek, p, px, py).unwrap();
+                            let b = l.drag_fraction(Button::Seek, p, eye == 1, px).unwrap();
+                            assert!((a - b).abs() < 1e-10);
+                        }
                     }
                 }
             }

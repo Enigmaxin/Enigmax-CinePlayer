@@ -86,6 +86,28 @@ impl Viewport {
             )
         })
     }
+    /// The panel is rounded independently of the eye. Use the same origin
+    /// and extent when sampling, hit testing and dragging across the seam.
+    pub(crate) fn projected_rect(&self, r: Rect, rect: Rect) -> Rect {
+        let x = r.x + (rect.x as f64 * r.w as f64 / self.width as f64).round() as i32;
+        let y = r.y + (rect.y as f64 * r.h as f64 / self.height as f64).round() as i32;
+        let w = (rect.w as f64 * r.w as f64 / self.width as f64)
+            .round()
+            .max(1.0) as i32;
+        let h = (rect.h as f64 * r.h as f64 / self.height as f64)
+            .round()
+            .max(1.0) as i32;
+        Rect { x, y, w, h }
+    }
+    pub fn panel_point(&self, rect: Rect, x: f64, y: f64) -> Option<(f64, f64)> {
+        let eye = self.eyes().into_iter().find(|r| r.contains(x, y))?;
+        let r = self.projected_rect(eye, rect);
+        // Keep outside coordinates for dismissal and slider capture.
+        Some((
+            rect.x as f64 + (x - r.x as f64) * rect.w as f64 / r.w as f64,
+            rect.y as f64 + (y - r.y as f64) * rect.h as f64 / r.h as f64,
+        ))
+    }
     pub fn project(&self, rect: Rect, pixels: &[u8]) -> Vec<Plane> {
         if rect.w <= 0 || rect.h <= 0 || pixels.len() != (rect.w * rect.h) as usize * 4 {
             return Vec::new();
@@ -93,14 +115,7 @@ impl Viewport {
         self.eyes()
             .iter()
             .map(|r| {
-                let x = r.x + (rect.x as f64 * r.w as f64 / self.width as f64).round() as i32;
-                let y = r.y + (rect.y as f64 * r.h as f64 / self.height as f64).round() as i32;
-                let w = (rect.w as f64 * r.w as f64 / self.width as f64)
-                    .round()
-                    .max(1.0) as i32;
-                let h = (rect.h as f64 * r.h as f64 / self.height as f64)
-                    .round()
-                    .max(1.0) as i32;
+                let Rect { x, y, w, h } = self.projected_rect(*r, rect);
                 if (w, h) == (rect.w, rect.h) {
                     return Plane {
                         x,

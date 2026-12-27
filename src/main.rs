@@ -249,13 +249,16 @@ fn chapter_navigation(m: &Mpv, step: Option<i32>) -> Result<(), String> {
             let mut entry = popup::Entry::action(
                 50000 + *index as u32,
                 format!(
-                    "{} · {:02}:{:02}:{:02}{}{}",
+                    "{:02}  {}\n{:02}:{:02}:{:02}",
                     index + 1,
+                    if title.is_empty() {
+                        i18n::tr("Capítulo")
+                    } else {
+                        std::borrow::Cow::Borrowed(title.as_str())
+                    },
                     seconds / 3600,
                     seconds / 60 % 60,
                     seconds % 60,
-                    if title.is_empty() { "" } else { " · " },
-                    title
                 ),
             );
             entry.checked = *index as i32 == current;
@@ -486,7 +489,7 @@ fn choose_track(m: &Mpv, s: &mut State, sub: bool) -> Result<(), String> {
         let id = if sub {
             subs.show_titled(m, "Pista de subtítulos")?
         } else {
-            audio.show(m)?
+            audio.show_titled(m, "Pista de audio")?
         };
         if (7140..=7142).contains(&id)
             || (1140..=1152).contains(&id)
@@ -1507,6 +1510,10 @@ fn run() -> Result<(), String> {
                     Ok(())
                 }
                 "zoom" => zoom::input(&m, &mut state, &client_args),
+                "controls-invalidate" => {
+                    controls.invalidate_panel();
+                    Ok(())
+                }
                 "controls-hide" => controls.hide(&m),
                 "controls-draw" | "controls-input"
                     if state.pending_load || m.get("idle-active").as_deref() != Some("no") =>
@@ -2131,7 +2138,10 @@ mod tests {
                 println!("{extension} {layout:?}: measured subtitle centers {measurements:?}");
             }
         }
-        // Restore the embedded stereoscopic ASS. Its original disparity remains;
+        // Keep the live decode position: seeking here hides stale GOP packets
+        // during the gpu-next -> gpu switch on hardware decoders.
+        let paused_at: f64 = m.get("time-pos").unwrap().parse().unwrap();
+        // Restore the stereoscopic ASS. Its original disparity remains;
         // obsolete profile depth must not shift either authored eye position.
         m.command(&[
             "sub-add",
@@ -2161,6 +2171,16 @@ mod tests {
             (measurements[1][1] - measurements[0][1]).abs() < 0.5,
             "Packed ASS right {measurements:?}"
         );
+        assert_eq!(m.get("pause").as_deref(), Some("yes"));
+        let after: f64 = m.get("time-pos").unwrap().parse().unwrap();
+        assert!((paused_at - after).abs() < 0.05, "{paused_at} -> {after}");
+        drop(m);
+        let log = std::fs::read(root.join("verificacion/subtitle-depth.log")).unwrap();
+        let log = String::from_utf8_lossy(&log);
+        assert!(log.contains("playback restart complete"));
+        for error in ["Missing reference picture", "Error while decoding frame"] {
+            assert!(!log.contains(error), "{error} in subtitle-depth.log");
+        }
     }
     fn settle(m: &mut Mpv, s: &mut State) {
         let until = Instant::now() + Duration::from_millis(400);

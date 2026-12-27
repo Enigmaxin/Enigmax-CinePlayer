@@ -1,4 +1,8 @@
-# Dependencias de Enigmax CinePlayer 1.1.0
+# Dependencias de Enigmax CinePlayer 1.3.0
+
+La revisión local de 1.3.0 recompila libmpv con el parche de `native/mpv-subtitle-stereo.patch`. Al sustituir la salida de vídeo en una pista con búsqueda disponible, el motor recupera la posición antes de alimentar al nuevo decodificador. Se reutiliza la búsqueda ya prevista por mpv. Los saltos pendientes del usuario y las entradas sin búsqueda conservan su tratamiento habitual.
+
+En 1.3.0 se actualizan edge264-mvc v2026.12.22, HarfBuzz 15.2.0, Fontconfig 2.18.4, Little CMS 2.20, libarchive 3.8.12, zlib 1.4, GnuTLS 3.8.14 con leancrypto 1.9.1 y serde_json 1.0.157. Se mantienen libcurl 8.23.0 y OpenSSL 3.6.5.
 
 1.1.0 reutiliza los componentes y revisiones del motor de 1.0.8. El acceso rápido a la navegación usa la sesión existente de libmpv/libbluray; no añade otro decodificador, VM, biblioteca ni renderizador.
 
@@ -8,8 +12,8 @@ Código propio GPL-3.0-or-later. Rust 1.99.1 GNU x64 y w64devkit 2.10.1/GCC 16.2
 
 - mpv 0.42.0, b0841e8c4d156b8403dc1876c4cbd9011eb583f3: compilación propia compartida con Lua 5.1, D3D11, WASAPI, libass, libplacebo, Blu-ray y gestión de color. JavaScript, VapourSynth y SMTC no se habilitan.
 - FFmpeg 9.1, 74e4393595cf2b5857f0da925c4e0dd74ea306e5: compilación propia GPL v3 compartida. Motor y puente utilizan el mismo conjunto FFmpeg, sin otro FFmpeg estático dentro de libmpv. D3D11VA/D3D12VA/DXVA2 y selección de CPU en ejecución. Argumentos completos en native/build-engine.sh. Whisper y libmysofa no se habilitan.
-- Otras DLL: paquetes UCRT64 de MSYS2, con versiones fijadas y binarios validados mediante PGP por pacman. Se distribuye la clausura de importaciones PE de 125 DLL, excluyendo las DLL del sistema Windows. Versiones, paquetes propietarios y hashes en licencias/engine-manifest.txt; avisos y textos en licencias/third-party-runtime.txt y las licencias individuales.
-- edge264-mvc v2026.12.04 (b37abb3a3012496ee89dfcf515cb400a16c067c6), API 2, fuentes BSD conservadas en native/vendor. Base x86-64 y variantes x86-64-v2/v3 seleccionadas en ejecución. Cuatro hilos para el puente. libudfread LGPL 2.1+, fuentes conservadas en native/vendor. La ISO se abre en lectura.
+- Otras DLL: paquetes UCRT64 de MSYS2, con versiones fijadas y binarios validados mediante PGP por pacman. Se distribuye la clausura de importaciones PE de 127 DLL, excluyendo las DLL del sistema Windows. Versiones, paquetes propietarios y hashes en licencias/engine-manifest.txt; avisos y textos en licencias/third-party-runtime.txt y las licencias individuales.
+- edge264-mvc v2026.12.22 (91e2b57c9fcec72839f2193ba1f6cdc9996116be), API 2, fuentes BSD conservadas en native/vendor. Base x86-64 y variantes x86-64-v2/v3 seleccionadas en ejecución. Cuatro hilos para el puente. libudfread LGPL 2.1+, fuentes conservadas en native/vendor. La ISO se abre en lectura.
 - Actualizador: semver, serde_json y tempfile, con dependencias fijadas en Cargo.lock. PowerShell 5.1, .NET y Windows Forms del sistema realizan la consulta HTTPS y el auxiliar. No hay servicio ni runtime asíncrono residente.
 
 Las revisiones de mpv y FFmpeg se comprobaron contra Git antes de compilar. Se verificó la diferencia CRLF/LF del checkout Windows sin cambios de contenido. El identificador mpv puede contener «dirty» por el parche local de subtítulos estéreo, conservado y verificado.

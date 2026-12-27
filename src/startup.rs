@@ -20,7 +20,7 @@ impl Layout {
         };
         let gap = (height / 16).clamp(4, 12);
         let title_h = height / 4;
-        let button_h = (height - title_h - 3 * gap) / 2;
+        let button_h = (height - title_h - 4 * gap) / 2;
         let title = Rect {
             x: panel.x + gap,
             y: panel.y + gap,
@@ -69,5 +69,19 @@ mod tests {
             }
             assert_eq!(l.hit(0.0, 0.0), None);
         }
+    }
+}
+
+#[test]
+fn startup_keeps_outer_padding_and_two_separate_targets() {
+    for h in 100..=8192 {
+        let l = Layout::new(1199, h).unwrap();
+        let [a, b] = l.buttons;
+        let gap = a.x - l.panel.x;
+        assert_eq!(l.title.y - l.panel.y, gap);
+        assert_eq!(b.y - a.y - a.h, gap);
+        assert!((gap..=gap + 1).contains(&(l.panel.y + l.panel.h - b.y - b.h)));
+        assert_eq!(l.hit(b.x.into(), (b.y + b.h).into()), None);
+        assert_eq!(l.hit(b.x.into(), (b.y + b.h - 1).into()), Some(true));
     }
 }
