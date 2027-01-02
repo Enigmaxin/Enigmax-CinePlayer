@@ -16,9 +16,13 @@ verify_source() {
     [[ $(git -C "$path" rev-parse HEAD) == "$expected" ]]
     # Windows checkouts may use CRLF without changing the pinned source content.
     if ! git -C "$path" -c core.autocrlf=true diff --quiet HEAD --; then
-      [[ $(basename "$path") == mpv ]]
+      case $(basename "$path") in
+        mpv) patch=mpv-subtitle-stereo.patch ;;
+        ffmpeg) patch=ffmpeg-sacd.patch ;;
+        *) exit 1 ;;
+      esac
       git -C "$path" -c core.autocrlf=true diff --no-ext-diff --binary HEAD -- |
-        cmp - "$player_native/mpv-subtitle-stereo.patch"
+        cmp - "$player_native/$patch"
     fi
   else
     # These snapshots are exported with git archive; verify their release ZIP SHA-256 first.
@@ -27,6 +31,10 @@ verify_source() {
 }
 verify_source "$source_root/mpv" b0841e8c4d156b8403dc1876c4cbd9011eb583f3
 verify_source "$source_root/ffmpeg" 74e4393595cf2b5857f0da925c4e0dd74ea306e5
+if ! grep -q ff_sacd_demuxer "$source_root/ffmpeg/libavformat/allformats.c"; then
+  git -C "$source_root/ffmpeg" apply "$player_native/ffmpeg-sacd.patch"
+fi
+cp "$player_native/sacd.c" "$source_root/ffmpeg/libavformat/sacd.c"
 mkdir -p "$build_root/ffmpeg" "$build_root/prefix"
 prefix="$build_root/prefix"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
@@ -49,6 +57,7 @@ cd "$build_root/ffmpeg"
   --enable-libopus --enable-libspeex --enable-libtheora --enable-libvorbis \
   --enable-libsoxr --enable-libzimg --enable-libxml2 --enable-libjxl --enable-libwebp \
   --enable-libssh --enable-librtmp --enable-libsrt \
+  --enable-libcodec2 --enable-libxevd --enable-libuavs3d --enable-libdavs2 --enable-libsvtjpegxs --disable-encoder=libsvtjpegxs \
   --enable-libx264 --enable-libx265 --enable-libxvid --enable-libvidstab \
   --enable-libzvbi --enable-liblc3 --enable-libplacebo --enable-librav1e \
   --enable-librsvg --enable-libsvtav1 --enable-libvpl --enable-vulkan \
@@ -63,7 +72,7 @@ meson_args=(setup)
 meson "${meson_args[@]}" "$build_root/mpv" "$source_root/mpv" \
   --prefix="$prefix" --buildtype=release --default-library=shared --wrap-mode=nodownload \
   -Doptimization=2 -Db_lto=true -Dbuild-date=false -Dcplayer=false -Dlibmpv=true \
-  -Dlua=lua5.1 -Dd3d11=enabled -Dwasapi=enabled -Dlibbluray=enabled \
+  -Dlua=lua5.1 -Dd3d11=enabled -Dwasapi=enabled -Dlibbluray=enabled -Ddvdnav=enabled -Ddvda=enabled -Dcdda=enabled \
   -Dlcms2=enabled -Dlibarchive=enabled -Duchardet=enabled -Dzimg=enabled \
   -Dshaderc=enabled -Dspirv-cross=enabled -Dwin32-smtc=disabled \
   -Djavascript=disabled -Dvapoursynth=disabled

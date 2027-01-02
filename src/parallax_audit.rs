@@ -712,15 +712,16 @@ fn zoom_mouse_drag_and_single_click() {
     pump(&mut m, 0.3);
     zoom::set(&m, &mut s, zoom::Zoom::Manual(150)).unwrap();
     pump(&mut m, 0.3);
-    for drag in [true, false] {
+    for (drag, delay) in [(true, 90), (false, 90), (true, 0), (false, 0)] {
+        let previous = s.zoom_pan;
         m.command(&["mouse", "340", "220"]).unwrap();
         pump(&mut m, 0.1);
         m.command(&["keydown", "MBTN_LEFT"]).unwrap();
-        std::thread::sleep(Duration::from_millis(90));
+        std::thread::sleep(Duration::from_millis(delay));
         if drag {
             m.command(&["mouse", "480", "260"]).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(90));
+        std::thread::sleep(Duration::from_millis(delay));
         m.command(&["keyup", "MBTN_LEFT"]).unwrap();
         let mut pause = 0;
         let start = Instant::now();
@@ -738,6 +739,7 @@ fn zoom_mouse_drag_and_single_click() {
         }
         println!("drag={drag} pan={:?} pause={pause}", s.zoom_pan);
         assert_eq!(pause, usize::from(!drag));
+        assert_eq!(s.zoom_pan != previous, drag);
         assert!(s.zoom_pan[0] > 0.05 && s.zoom_pan[1] > 0.02);
     }
 }

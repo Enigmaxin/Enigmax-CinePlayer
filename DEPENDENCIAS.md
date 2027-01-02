@@ -1,4 +1,9 @@
-# Dependencias de Enigmax CinePlayer 1.3.0
+# Dependencias de Enigmax CinePlayer 1.4.0
+
+La ampliación de formatos de 1.4.0 usa davs2 (GPL-2.0 o posterior, 8 bits), uavs3d (BSD), SVT-JPEG-XS (BSD-2-Clause-Patent), XEVD (BSD-3-Clause) y Codec2 (LGPL-2.1 o posterior). Los textos correspondientes se incluyen en licencias. Para CD de audio se incluyen GNU libcdio 2.4.0 (GPL-3.0 o posterior) y libcdio-paranoia 10.2+2.0.2 (GPL-2.0 o posterior), bajo GPLv3, véase LICENSE.txt. La lectura SACD se compila en libavformat. No hay un proceso externo de conversión.
+
+Para DVD se habilitan dvdnav y dvda en la revisión fijada de mpv. Se añaden libdvdnav 7.0.0-2 de MSYS2 UCRT64 y libdvdread 7.1.1 de VideoLAN compilada localmente sin cargar módulos de descifrado. Sus licencias están en licencias/libdvdnav.txt y licencias/libdvdread.txt. El importador de texto usa roxmltree 0.20.0 bajo MIT. Los filtros de vídeo adicionales pertenecen a FFmpeg.
+
 
 La revisión local de 1.3.0 recompila libmpv con el parche de `native/mpv-subtitle-stereo.patch`. Al sustituir la salida de vídeo en una pista con búsqueda disponible, el motor recupera la posición antes de alimentar al nuevo decodificador. Se reutiliza la búsqueda ya prevista por mpv. Los saltos pendientes del usuario y las entradas sin búsqueda conservan su tratamiento habitual.
 

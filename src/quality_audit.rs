@@ -558,7 +558,19 @@ fn measured_quality_resources() {
     let cpu = (resources().0 - before_cpu) / elapsed;
     let passes: serde_json::Value =
         serde_json::from_str(&m.get("vo-passes").unwrap_or_default()).unwrap_or_default();
-    let row = serde_json::json!({"case":case,"quality":index,"label":s.prefs.quality.label(),"elapsed":elapsed,"cpu_seconds_per_second":cpu,"working_mib":resident as f64/1048576.0,"private_mib":private as f64/1048576.0,"dropped":number(&m,"frame-drop-count")-before_dropped,"media_advanced":number(&m,"time-pos")-before_time,"max_avsync":max_sync,"osd_width":m.get("osd-width"),"osd_height":m.get("osd-height"),"hwdec":m.get("hwdec-current"),"renderer":m.get("current-vo"),"pipeline":s.pipeline,"vo_passes":passes});
+    let mut row = serde_json::json!({"filters":m.get("vf"),"case":case,"quality":index,"label":s.prefs.quality.label(),"elapsed":elapsed,"cpu_seconds_per_second":cpu,"working_mib":resident as f64/1048576.0,"private_mib":private as f64/1048576.0,"dropped":number(&m,"frame-drop-count")-before_dropped,"media_advanced":number(&m,"time-pos")-before_time,"max_avsync":max_sync,"osd_width":m.get("osd-width"),"osd_height":m.get("osd-height"),"hwdec":m.get("hwdec-current"),"renderer":m.get("current-vo"),"pipeline":s.pipeline,"vo_passes":passes});
+    if case == "anaglyph" {
+        m.set("pause", "yes").unwrap();
+        m.seek(2.0, true).unwrap();
+        wait_for(&mut m, &mut s, |m, _| {
+            m.get("seeking").as_deref() == Some("no")
+                && (number(m, "time-pos") - 2.).abs() < 0.5 / number(m, "container-fps").max(1.)
+        });
+        advance(&mut m, &mut s, 0.2);
+        let (_, _, pixels) = m.screenshot_pixels_kind("video").unwrap();
+        row["rgb"] = serde_json::json!(format!("{:016x}", visible_hash(&pixels)));
+        row["pts"] = serde_json::json!(m.get("time-pos"));
+    }
     std::fs::write(
         std::env::var("ENIGMAX_QUALITY_BENCH_OUT").unwrap(),
         serde_json::to_vec_pretty(&row).unwrap(),
@@ -642,6 +654,22 @@ fn native_24_fractional_23976_and_25_keep_source_cadence_and_speed() {
     }
 }
 
+// screenshot-raw uses BGR0. Its fourth byte is not a displayed component.
+fn visible_hash(pixels: &[u8]) -> u64 {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| &pixel[..3])
+        .fold(14695981039346656037_u64, |hash, b| {
+            (hash ^ *b as u64).wrapping_mul(1099511628211)
+        })
+}
+#[test]
+fn visible_hash_ignores_padding_but_detects_color_changes() {
+    assert_eq!(visible_hash(&[2, 3, 4, 0]), visible_hash(&[2, 3, 4, 255]));
+    assert_ne!(visible_hash(&[2, 3, 4, 0]), visible_hash(&[2, 3, 5, 0]));
+}
 #[test]
 #[ignore = "Explicit isolated cache measurement; requires ENIGMAX_SUB_CACHE_* paths"]
 fn subtitle_cache_resource_probe() {
@@ -684,14 +712,16 @@ fn subtitle_cache_resource_probe() {
     m.set("pause", "yes").unwrap();
     m.seek(4.0, true).unwrap();
     wait_for(&mut m, &mut s, |m, _| {
-        (number(m, "time-pos") - 4.0).abs() < 0.05
+        m.get("seeking").as_deref() == Some("no")
+            && (number(m, "time-pos") - 4.0).abs() < 0.5 / number(m, "container-fps").max(1.)
     });
     advance(&mut m, &mut s, 0.25);
     let (w, h, pixels) = m.screenshot_pixels().unwrap();
-    let hash = pixels.iter().fold(14695981039346656037_u64, |hash, b| {
-        (hash ^ *b as u64).wrapping_mul(1099511628211)
-    });
-    let row = serde_json::json!({"cache_mb":cap,"cpu_one_core_pct":cpu*100.0,"private_peak_mib":peak as f64/1048576.0,"dropped":dropped,"pixels":format!("{w}x{h}/{hash:016x}"),"renderer":m.get("current-vo"),"hwdec":m.get("hwdec-current")});
+    let hash = visible_hash(&pixels);
+    if let Some(path) = std::env::var_os("ENIGMAX_QA_RAW") {
+        std::fs::write(path, pixels).unwrap();
+    }
+    let row = serde_json::json!({"pts":m.get("time-pos"),"frame":m.get("estimated-frame-number"),"cache_mb":cap,"cpu_one_core_pct":cpu*100.0,"private_peak_mib":peak as f64/1048576.0,"dropped":dropped,"pixels":format!("{w}x{h}/{hash:016x}"),"renderer":m.get("current-vo"),"hwdec":m.get("hwdec-current")});
     std::fs::write(
         std::env::var("ENIGMAX_SUB_CACHE_OUT").unwrap(),
         serde_json::to_vec_pretty(&row).unwrap(),
@@ -742,6 +772,11 @@ fn steady_playback_pacing_probe() {
     let mut last_pos = baseline;
     let mut last_advance = Instant::now();
     let mut longest_plateau = Duration::ZERO;
+    let mut max_tick = Duration::ZERO;
+    let mut max_edit = Duration::ZERO;
+    let mut max_action = Duration::ZERO;
+    let mut last_tick = Instant::now();
+    let mut gaps = Vec::new();
     let mut edits = 0;
     let counters = ["frame-drop-count", "decoder-frame-drop-count"];
     let before = counters.map(|p| number(&m, p));
@@ -752,27 +787,34 @@ fn steady_playback_pacing_probe() {
     let mut peak = 0;
     while start.elapsed() < Duration::from_secs(16) {
         tick(&mut m, &mut s);
-        if Instant::now() < next {
-            continue;
-        }
-        next = Instant::now() + Duration::from_millis(250);
-        let now = Instant::now();
+        // Observe the clock on every tick, independently of the statistics interval.
         let pos = number(&m, "time-pos");
+        let now = Instant::now();
+        max_tick = max_tick.max(now.duration_since(last_tick));
+        last_tick = now;
         longest_plateau = longest_plateau.max(now.duration_since(last_advance));
         if pos > last_pos {
+            gaps.push(now.duration_since(last_advance).as_secs_f64() * 1000.);
             last_advance = now;
             last_pos = pos;
         }
+        if now < next {
+            continue;
+        }
+        next = now + Duration::from_millis(250);
         if live_subtitles {
+            let edit_start = Instant::now();
             let id = [7100, 7122, 1149, 7105, 7120, 7131][edits % 6];
             if (1140..=1152).contains(&id) {
                 player::action(&m, &mut s, id).unwrap();
             } else {
                 crate::playback_features::action(&m, &mut s, id).unwrap();
             }
+            max_action = max_action.max(edit_start.elapsed());
             player::apply(&m, &mut s).unwrap();
             assert_eq!(chain.map(|key| m.get(key)), chain_before);
             assert_eq!(m.get("seeking").as_deref(), Some("no"));
+            max_edit = max_edit.max(edit_start.elapsed());
             edits += 1;
         }
         peak = peak.max(resources().2);
@@ -819,6 +861,7 @@ fn steady_playback_pacing_probe() {
         "vo_drops":number(&m,counters[0])-before[0],
         "decoder_drops":number(&m,counters[1])-before[1],
         "edits":edits, "playback_advanced":last_pos-baseline,
+        "action_max_ms":max_action.as_secs_f64()*1000.,"tick_max_ms":max_tick.as_secs_f64()*1000., "edit_max_ms":max_edit.as_secs_f64()*1000., "gaps_ms":gaps,
         "longest_advance_gap_ms":longest_plateau.as_secs_f64()*1000.0,
         "renderer":m.get("current-vo"), "hwdec":m.get("hwdec-current"),
         "pipeline":s.pipeline, "samples":rows,

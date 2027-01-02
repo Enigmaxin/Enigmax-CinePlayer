@@ -132,6 +132,47 @@ index f0124c7..c1213a5 100644
      MPSEEK_FLAG_DELAY = 1 << 0, // give player chance to coalesce multiple seeks
      MPSEEK_FLAG_NOFLUSH = 1 << 1, // keeping remaining data for seamless loops
  };
+diff --git a/player/loadfile.c b/player/loadfile.c
+index d4427df..30a9e2d 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -34,6 +34,8 @@
+ 
+ #include "client.h"
+ #include "common/msg.h"
++#include "common/av_common.h"
++#include <libavcodec/codec.h>
+ #include "common/msg_control.h"
+ #include "options/path.h"
+ #include "options/m_config.h"
+@@ -572,9 +574,27 @@ void add_demuxer_tracks(struct MPContext *mpctx, struct demuxer *demuxer)
+  * Forced tracks are preferred when the user prefers not to display subtitles
+  */
+ // Return whether t1 is preferred over t2
++// Keep unsupported spatial tracks visible for diagnosis. Automatic selection
++// alone may prefer a playable companion. Never change an explicit user choice.
++static bool unsupported_spatial_audio(struct track *track)
++{
++    const char *name = track->stream && track->stream->codec
++        ? track->stream->codec->codec : NULL;
++    if (!name || (strcmp(name, "apple_apac") && strcmp(name, "ac4") &&
++                  strcmp(name, "mpegh_3d_audio")))
++        return false;
++    return !avcodec_find_decoder(mp_codec_to_av_codec_id(name));
++}
++
+ static bool compare_track(struct track *t1, struct track *t2, char **langs, bool os_langs,
+                           struct MPOpts *opts)
+ {
++    if (t2->type == STREAM_AUDIO) {
++        bool bad1 = unsupported_spatial_audio(t1);
++        bool bad2 = unsupported_spatial_audio(t2);
++        if (bad1 != bad2)
++            return !bad1;
++    }
+     bool sub = t2->type == STREAM_SUB;
+     bool ext1 = t1->is_external && !t1->no_default;
+     bool ext2 = t2->is_external && !t2->no_default;
 diff --git a/player/main.c b/player/main.c
 index 2fbb19d..a8f3d3a 100644
 --- a/player/main.c

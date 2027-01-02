@@ -35,6 +35,14 @@ static CineMenuItem *m_item(ULONG_PTR data) {
 static LRESULT CALLBACK m_input(int code,WPARAM wp,LPARAM lp) {
     if(code==MSGF_MENU) {
         MSG *msg=(MSG*)lp;
+        if(msg->message==WM_KEYDOWN && msg->wParam==VK_RETURN &&
+           m_theme.active && m_theme.active!=m_theme.root &&
+           GetMenuItemID(m_theme.active,0)==CINE_MENU_BACK) {
+            UINT state=GetMenuState(m_theme.active,0,MF_BYPOSITION);
+            if(state!=(UINT)-1 && (state&MF_HILITE)) {
+                msg->wParam=VK_LEFT;
+            }
+        }
         if((msg->message==WM_LBUTTONDOWN || msg->message==WM_LBUTTONUP) &&
            m_theme.active && m_theme.active!=m_theme.root) {
             int pos=MenuItemFromPoint(m_theme.host,m_theme.active,msg->pt);

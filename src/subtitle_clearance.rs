@@ -67,7 +67,13 @@ fn fits_below(base: f64, bottom: f64, scale: f64) -> bool {
 #[test]
 fn xr_subtitle_space_keeps_low_lines_and_protects_large_captions() {
     for large in [false, true] {
-        let l = Layout::presentation(3840, 1080, false, large, true, Projection::Sbs).unwrap();
+        let mut l = Layout::presentation(3840, 1080, false, large, true, Projection::Sbs).unwrap();
+        assert!(!fits_below(
+            100.,
+            (l.panel_top() + l.panel) as f64 * 100. / l.height as f64,
+            1.
+        ));
+        l.authored_captions = true;
         let bottom = (l.panel_top() + l.panel) as f64 * 100. / l.height as f64;
         assert!(fits_below(95., bottom, 1.));
         assert!(!fits_below(85., bottom, 1.));
@@ -346,16 +352,27 @@ mod tests {
                 assert_eq!(number(&m, "sub-pos"), Some(100.0));
                 {
                     for large in [false, true] {
-                        let xr = Layout::presentation(
+                        let mut xr = Layout::presentation(
                             w as i32, h as i32, false, large, true, projection,
                         )
                         .unwrap();
+                        xr.authored_captions = *codec == "ass";
                         controls(&m, Some((&xr, projection))).unwrap();
                         pump(&mut m);
                         let actual = m.screenshot_pixels_kind("window").unwrap().2;
                         assert!(
-                            actual == before,
-                            "XR moved default subtitles {packing:?}/{codec}"
+                            if xr.authored_captions {
+                                actual == before
+                            } else {
+                                actual
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .filter(|p| p[..3].iter().any(|c| *c > 100))
+                                    .count()
+                                    > 20
+                            },
+                            "XR lost subtitles or displaced ASS {packing:?}/{codec}"
                         );
                         let pixels = vec![0; (xr.width * xr.panel * 4) as usize];
                         for plane in cineplayer_core::control_layout::project(

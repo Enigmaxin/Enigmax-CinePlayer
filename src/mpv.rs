@@ -66,14 +66,25 @@ struct NodeList {
 #[derive(Clone)]
 pub struct Shutdown(std::sync::Arc<ShutdownInner>);
 struct ShutdownInner {
+    update: std::sync::Mutex<Option<(std::path::PathBuf, std::time::Instant)>>,
     requested: std::sync::atomic::AtomicBool,
     target: std::sync::Mutex<Option<(usize, unsafe extern "C" fn(Handle))>>,
 }
 impl Shutdown {
+    pub fn request_update(&self, ready: std::path::PathBuf) {
+        if let Ok(mut pending) = self.0.update.lock() {
+            *pending = Some((ready, std::time::Instant::now()));
+            drop(pending);
+            self.request();
+        }
+    }
     pub fn request(&self) {
         self.0
             .requested
             .store(true, std::sync::atomic::Ordering::Release);
+        self.wake();
+    }
+    fn wake(&self) {
         if let Ok(target) = self.0.target.lock()
             && let Some((handle, wake)) = *target
         {
@@ -91,6 +102,7 @@ pub struct Mpv {
     set: Set,
     command: Command,
     command_async: CommandAsync,
+    watch: RefCell<Option<crate::text_import::Watch>>,
     seeks: RefCell<cineplayer_core::seek::Queue>,
     get: Get,
     free: Free,
@@ -109,10 +121,22 @@ impl Mpv {
         self.shutdown.clone()
     }
     pub fn shutdown_requested(&self) -> bool {
-        self.shutdown
-            .0
-            .requested
-            .load(std::sync::atomic::Ordering::Acquire)
+        let signal = &self.shutdown.0;
+        if !signal.requested.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        // Validate once after returning from modal dialogs. Both popup and
+        // main loop must see a valid shutdown until the player exits.
+        if let Ok(mut pending) = signal.update.lock()
+            && let Some((path, start)) = pending.take()
+            && (start.elapsed() >= std::time::Duration::from_secs(58) || !path.is_file())
+        {
+            signal
+                .requested
+                .store(false, std::sync::atomic::Ordering::Release);
+            return false;
+        }
+        true
     }
     pub fn popup_client(&self) -> Result<PopupClient<'_>, String> {
         type CreateClient = unsafe extern "C" fn(Handle, *const c_char) -> Handle;
@@ -244,6 +268,7 @@ impl Mpv {
             Ok(Self {
                 shutdown: Shutdown(std::sync::Arc::new(ShutdownInner {
                     requested: std::sync::atomic::AtomicBool::new(false),
+                    update: Default::default(),
                     target: std::sync::Mutex::new(Some((handle as usize, wake))),
                 })),
                 handle,
@@ -254,6 +279,7 @@ impl Mpv {
                 set,
                 command,
                 command_async,
+                watch: RefCell::default(),
                 seeks: RefCell::default(),
                 get,
                 free,
@@ -495,9 +521,49 @@ impl Mpv {
         let raw = self.get(key)?;
         Some(serde_json::from_str::<String>(&raw).unwrap_or(raw))
     }
+    pub fn watching_srt(&self) -> bool {
+        self.watch
+            .borrow()
+            .as_ref()
+            .is_some_and(|watch| watch.matches(self))
+    }
+    pub fn toggle_srt(&self, imports: &crate::text_import::Imports) -> Result<(), String> {
+        if self
+            .watch
+            .borrow_mut()
+            .take()
+            .is_some_and(|watch| watch.matches(self))
+        {
+            return Ok(());
+        }
+        if let Some(path) = self.get("current-tracks/sub/external-filename")
+            && imports.original(&path) == path
+            && path.to_ascii_lowercase().ends_with(".srt")
+            && !path.contains("://")
+            && Path::new(&path).is_absolute()
+            && let Some(sid) = self.get("sid").filter(|s| s.parse::<u32>().is_ok())
+        {
+            self.watch
+                .replace(Some(crate::text_import::Watch::start(path, sid)?));
+        }
+        Ok(())
+    }
     /// The event is borrowed from libmpv and valid only until the next wait call.
     pub fn wait(&mut self, timeout: f64) -> &Event {
-        unsafe { &*(self.wait)(self.handle, timeout) }
+        let mut timeout = timeout;
+        if let Some(mut watch) = self.watch.get_mut().take()
+            && watch.poll(self)
+        {
+            *self.watch.get_mut() = Some(watch);
+            if !(0.0..=0.25).contains(&timeout) {
+                timeout = 0.25;
+            }
+        }
+        let event = unsafe { &*(self.wait)(self.handle, timeout) };
+        if matches!(event.id, 1 | 6 | 7) {
+            self.watch.get_mut().take();
+        }
+        event
     }
 }
 

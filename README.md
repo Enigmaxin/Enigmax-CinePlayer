@@ -1,12 +1,31 @@
-# Enigmax CinePlayer 1.3.0 — Windows 11 x64
+# Enigmax CinePlayer 1.4.0 — Windows 11 x64
+
+## Abrir discos y vídeo espacial
+
+- **DVD-Video sin protección**. Abre la ISO UDF, la carpeta raíz, VIDEO_TS o VIDEO_TS.IFO y elige el menú o la película. En el menú usa el botón DVD, las flechas y Aceptar. Las opciones dependen de la autoría del disco. Para DVD-Audio puedes abrir AUDIO_TS o su IFO. No hay menú de DVD-Audio.
+- **Blu-ray**. Para abrir un montaje determinado, selecciona el archivo de BDMV/PLAYLIST sin moverlo de su carpeta. Para reproducir un clip 3D individual, abre su SSIF. Los capítulos y el montaje completo corresponden al disco.
+- **MV-HEVC**. Se combinan las vistas de MOV y MP4 cuando el contenedor declara vídeo estéreo y el decodificador identifica ambos ojos. Se usa software para conservar las vistas. No todos los perfiles incluyen esa información.
+- **Vídeo 3D → Formato 3D de entrada → 3D · VR180 / 360°**. Prueba los formatos adicionales solo cuando correspondan al material. Se incluyen fotogramas alternos, filas, columnas y damero con el ojo izquierdo primero. Para dos pistas usa Video 1 + Video 2. Para dos archivos sincronizados abre primero el izquierdo y elige L + R para añadir el derecho. Usa material de idénticas dimensiones, cadencia y duración. Estas conversiones requieren CPU adicional y recargan el vídeo. Selecciona Automático para salir.
+- Las vistas VR son proyecciones frontales fijas para contenido equirectangular. VR180 usa SBS. 360° admite una imagen o dos en vertical. No hay seguimiento de cabeza.
+- **Subtítulos**. Añade desde el selector un TTML o DFXP de texto en UTF-8 con tiempos absolutos o duración en segundos o milisegundos. La adaptación a SRT no conserva la maquetación avanzada. Los subtítulos adaptados usan archivos temporales de sesión. Se amplían los filtros para WebVTT, SAMI, VobSub y otros formatos.
+
+## Audio y vídeo adicionales
+
+- **SACD ISO sin cifrar (experimental)**. Abre la ISO directamente. Se lee la primera área de audio disponible, estéreo o multicanal. Usa Capítulos para elegir canciones si la tabla de tiempos es válida. No se ofrece cambio entre áreas. Se ha probado con imágenes sintéticas, sin verificar discos comerciales ni salida DSD nativa.
+- **CD de audio**. Elige Track01.cda u otra pista en la raíz de la unidad óptica. Un archivo CDA copiado al disco duro no contiene el sonido. Se han comprobado pistas con una imagen CUE/BIN. No se ha verificado una unidad física.
+- **Vídeo**. Se añaden AVS2 de 8 bits, AVS3, EVC y JPEG XS por software. Mantén la extensión .avs3 en flujos elementales para diferenciarlos de AVS2.
+- **Audio**. Se añade Codec2 (.c2). Si una pista APAC de Apple, Dolby AC-4 o MPEG-H 3D Audio tiene una alternativa reproducible como AAC, se prioriza la alternativa en la selección automática. Esta opción no recupera los datos espaciales de la pista original.
+
+No se incluyen descifrado de discos, decodificación nativa de AC-4, MPEG-H 3D Audio o Apple APAC ni la capa de mejora LCEVC.
+
 
 La barra reúne los tres botones de capítulos, mantiene los saltos de diez segundos y agrupa la inversión de ojos y el paralaje junto a 3D cuando están disponibles. El perfil Gafas XR mantiene los controles y el título centrados. El selector 3D conserva las cinco opciones de reproducción.
 
 La versión 1.3.0 actualiza el decodificador MVC para mejorar la recuperación del par estéreo al saltar de escena. También actualiza la composición de texto y varias bibliotecas auxiliares. Se conservan los perfiles de imagen y los controles.
 
-## Guía rápida de la versión 1.3.0
+## Guía rápida
 
-En **Configuración → Presentación de controles → Gafas XR** puedes centrar los controles y menús durante cualquier reproducción. Verás un único panel en 2D, en vistas de un solo ojo y en anaglifo, y uno por ojo en SBS, OU y Frame Packing. El panel flotante ocupa el 55 % del ancho de cada vista y se centra al 64 % de la altura. La ocultación en XR parte de dos segundos con el perfil estándar. Puedes elegir otro tiempo o dejarlo siempre visible. Se conserva la selección al cerrar. Para salir del perfil elige Estándar o TV / VR.
+En **Configuración → Presentación de controles → Gafas XR** puedes centrar los controles y menús durante cualquier reproducción. Verás un único panel en 2D, en vistas de un solo ojo y en anaglifo, y uno por ojo en SBS, OU y Frame Packing. El panel flotante ocupa el 55 % del ancho de cada vista y se centra al 78 % de la altura. Con subtítulos ASS/SSA conserva el centro al 64 % para respetar su composición. La ocultación en XR parte de dos segundos con el perfil estándar. Puedes elegir otro tiempo o dejarlo siempre visible. Se conserva la selección al cerrar. Para salir del perfil elige Estándar o TV / VR.
 
 - En Imagen → Zoom, «Llenar pantalla» amplía sin deformar y recorta los bordes. Examina las bandas horizontales y laterales una vez por pulsación, antes del zoom y de la conversión 3D. Si el plano está oscuro, repítelo en una escena luminosa o usa «Zoom manual» (100–200 %). «Original», «Restablecer» y el doble clic en el deslizador recuperan el encuadre. Si el llenado supera el 200 %, el deslizador parte del valor aplicado. Usa Alt con + o − o Ctrl con la rueda para ajustar el zoom, arrastra la imagen ampliada o usa Alt con las flechas para desplazarla y pulsa Alt + Retroceso para restablecer. El zoom se reinicia al abrir otra película. No se aplica a la navegación de menús de disco.
 - Pasa el puntero por la línea temporal para ver el capítulo. La rueda sobre Paralaje cambia la convergencia en pasos de 0,1 puntos porcentuales en salidas compatibles.
@@ -40,7 +59,7 @@ Extrae el ZIP completo en una carpeta con permiso de escritura. Abre EnigmaxCine
 - En Configuración → Presentación de controles, TV / VR amplía los botones y el cursor estéreo, deja margen en pantallas amplias y prolonga la visibilidad a cuatro segundos. Estándar restaura tamaño normal, cursor estéreo y ocultación tras 0,45 s. También puedes combinar tamaño y visibilidad. Elegir un tiempo desactiva la visibilidad permanente. Para cambiar atajos, abre Ayuda (F1) → Controles y mando.
 - Información de reproducción presenta las métricas disponibles mientras está abierto. Copiar diagnóstico excluye el nombre y la ruta de la película. Detalles técnicos muestra la información de las pistas.
 
-Consulta VERIFICACION_1.3.0.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
+Consulta VERIFICACION_1.4.0.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
 
 ## Acceso rápido al menú del disco
 
@@ -88,17 +107,17 @@ esa validación para futuras actualizaciones. No copies únicamente el EXE.
 ### Cómo actualizar desde 1.0.7 o anteriores
 
 1. Cierra CinePlayer.
-2. Descarga el **ZIP portátil completo** de 1.3.0 desde la release oficial.
+2. Descarga el **ZIP portátil completo** de 1.4.0 desde la release oficial.
 3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
    los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
-4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.3.0**.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.4.0**.
 
 El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
 extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
 Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
 paquete ampliado para las siguientes versiones.
 
-Los resultados actuales se documentan en VERIFICACION_1.3.0.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
+Los resultados actuales se documentan en VERIFICACION_1.4.0.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
 
 ## HDR, sonido y subtítulos
 

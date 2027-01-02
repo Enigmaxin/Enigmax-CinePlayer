@@ -1,0 +1,24 @@
+diff --git a/libavformat/Makefile b/libavformat/Makefile
+index 6c3fa87..06c3e24 100644
+--- a/libavformat/Makefile
++++ b/libavformat/Makefile
+@@ -202,6 +202,7 @@ OBJS-$(CONFIG_DIRAC_MUXER)               += rawenc.o
+ OBJS-$(CONFIG_DNXHD_DEMUXER)             += dnxhddec.o rawdec.o
+ OBJS-$(CONFIG_DNXHD_MUXER)               += rawenc.o
+ OBJS-$(CONFIG_DSF_DEMUXER)               += dsfdec.o
++OBJS-$(CONFIG_SACD_DEMUXER)              += sacd.o
+ OBJS-$(CONFIG_DSICIN_DEMUXER)            += dsicin.o
+ OBJS-$(CONFIG_DSS_DEMUXER)               += dss.o
+ OBJS-$(CONFIG_DTSHD_DEMUXER)             += dtshddec.o
+diff --git a/libavformat/allformats.c b/libavformat/allformats.c
+index a4e859d..9b22bac 100644
+--- a/libavformat/allformats.c
++++ b/libavformat/allformats.c
+@@ -146,6 +146,7 @@ extern const FFOutputFormat ff_dirac_muxer;
+ extern const FFInputFormat  ff_dnxhd_demuxer;
+ extern const FFOutputFormat ff_dnxhd_muxer;
+ extern const FFInputFormat  ff_dsf_demuxer;
++extern const FFInputFormat  ff_sacd_demuxer;
+ extern const FFInputFormat  ff_dsicin_demuxer;
+ extern const FFInputFormat  ff_dss_demuxer;
+ extern const FFInputFormat  ff_dts_demuxer;

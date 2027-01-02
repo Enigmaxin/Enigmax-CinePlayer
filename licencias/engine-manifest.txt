@@ -2,69 +2,9 @@
   "format": 1,
   "modules": [
     {
-      "path": "libmpv-2.dll",
-      "bytes": 3770829,
-      "sha256": "ad32e0b41e9fcd0645184eb5af161c486181024d3e36c3681baf9d1c6bb30feb",
-      "imports": [
-        "avcodec-63.dll",
-        "avdevice-63.dll",
-        "avfilter-12.dll",
-        "avformat-63.dll",
-        "avutil-61.dll",
-        "swresample-7.dll",
-        "swscale-10.dll",
-        "libarchive-13.dll",
-        "libass-9.dll",
-        "libbluray-4.dll",
-        "libcaca-0.dll",
-        "libcurl-4.dll",
-        "libjpeg-8.dll",
-        "liblcms2-2.dll",
-        "lua51.dll",
-        "libplacebo-387.dll",
-        "libshaderc_shared.dll",
-        "libspirv-cross-c-shared.dll",
-        "libuchardet.dll",
-        "libva.dll",
-        "libva_win32.dll",
-        "vulkan-1.dll",
-        "zlib1.dll",
-        "libzimg-2.dll",
-        "ADVAPI32.dll",
-        "AVRT.dll",
-        "dwmapi.dll",
-        "GDI32.dll",
-        "libiconv-2.dll",
-        "IMM32.dll",
-        "KERNEL32.dll",
-        "api-ms-win-crt-convert-l1-1-0.dll",
-        "api-ms-win-crt-environment-l1-1-0.dll",
-        "api-ms-win-crt-filesystem-l1-1-0.dll",
-        "api-ms-win-crt-heap-l1-1-0.dll",
-        "api-ms-win-crt-locale-l1-1-0.dll",
-        "api-ms-win-crt-math-l1-1-0.dll",
-        "api-ms-win-crt-private-l1-1-0.dll",
-        "api-ms-win-crt-runtime-l1-1-0.dll",
-        "api-ms-win-crt-stdio-l1-1-0.dll",
-        "api-ms-win-crt-string-l1-1-0.dll",
-        "api-ms-win-crt-time-l1-1-0.dll",
-        "api-ms-win-crt-utility-l1-1-0.dll",
-        "ntdll.dll",
-        "ole32.dll",
-        "OPENGL32.dll",
-        "api-ms-win-core-path-l1-1-0.dll",
-        "SHCORE.dll",
-        "SHELL32.dll",
-        "USER32.dll",
-        "UxTheme.dll",
-        "VERSION.dll"
-      ],
-      "provider": "own-source-build"
-    },
-    {
       "path": "runtime/cine_mvc.dll",
-      "bytes": 1468602,
-      "sha256": "bbee1f1449e0b37f93b8462a84614786308a4a085d2943ee70cb3d4fb956b813",
+      "bytes": 1473456,
+      "sha256": "9703d7ab522a016f356925a7670bf3fb073365b032379b55b16d162b13b6df6a",
       "imports": [
         "avcodec-63.dll",
         "avformat-63.dll",
@@ -76,11 +16,12 @@
     },
     {
       "path": "runtime/avcodec-63.dll",
-      "bytes": 21268992,
-      "sha256": "f864adfd10b6c7f35d053dffa16ad7a571c765a7cf19354537b8a818e4427737",
+      "bytes": 24195072,
+      "sha256": "1f5712e95639c73ed0e7067e541d01f0558a32fc612546387b80ce403f07cb62",
       "imports": [
         "libaom.dll",
         "libcairo-2.dll",
+        "libcodec2.dll",
         "libdav1d-7.dll",
         "libglib-2.0-0.dll",
         "libgobject-2.0-0.dll",
@@ -124,6 +65,7 @@
         "libwebpmux-3.dll",
         "libx264-165.dll",
         "libx265-217.dll",
+        "libxevd.dll",
         "xvidcore.dll",
         "zlib1.dll",
         "libzvbi-0.dll",
@@ -134,8 +76,8 @@
     },
     {
       "path": "runtime/avdevice-63.dll",
-      "bytes": 151040,
-      "sha256": "ffb7d19b4c29ff59ba6a87e7e8fb6b0ccf00717c7da639c220f25e43f74f21e8",
+      "bytes": 151552,
+      "sha256": "6ae2bc27777fc11ea7a2015c42f7cce308d27d1f049bc6fe85d5aaded829a331",
       "imports": [
         "GDI32.dll",
         "KERNEL32.dll",
@@ -161,7 +103,7 @@
     {
       "path": "runtime/avfilter-12.dll",
       "bytes": 6798848,
-      "sha256": "bb1ea32597d9e8747b3e5d237c242fec2ab7a4a544b74e4f33d474207d98a76f",
+      "sha256": "b213e0069e2e1cdf7afab89139432e80a7ef50cfb27b32e3412881e57a600ed4",
       "imports": [
         "libass-9.dll",
         "libfontconfig-1.dll",
@@ -201,8 +143,8 @@
     },
     {
       "path": "runtime/avformat-63.dll",
-      "bytes": 3029504,
-      "sha256": "7588c2ceda1d3d5869df48ab727011055e205dc9fcd2f7537e11e83c3b5f51b7",
+      "bytes": 3609215,
+      "sha256": "973981eba57d069873907e3c226c244c32ee2976b5614e757cd03c692ffa9f1d",
       "imports": [
         "libbluray-4.dll",
         "libbz2-1.dll",
@@ -238,7 +180,7 @@
     {
       "path": "runtime/avutil-61.dll",
       "bytes": 1280512,
-      "sha256": "109c4dc30930e064f71144af6e04db2f235b52da725b81004b8762557bec9513",
+      "sha256": "e716a31cef278427b30660e84a2f00d69bed38620d1720343dcfaa2ead1f9da8",
       "imports": [
         "bcrypt.dll",
         "KERNEL32.dll",
@@ -265,8 +207,8 @@
     },
     {
       "path": "runtime/swresample-7.dll",
-      "bytes": 183296,
-      "sha256": "28982e90ed4be7f97169aa348b0355ad0eb35110cfa594683941bd0137241810",
+      "bytes": 183808,
+      "sha256": "32fbe479bfb4b4e54b92859b2103494fbb7fac62431bfcd0fb8b81b1973bc3e6",
       "imports": [
         "KERNEL32.dll",
         "api-ms-win-crt-math-l1-1-0.dll",
@@ -282,7 +224,7 @@
     {
       "path": "runtime/swscale-10.dll",
       "bytes": 2186752,
-      "sha256": "0dbde9a10e1f272a91722e7111174cd9ecf9db41d865cb691ba64cb3ef420a12",
+      "sha256": "83a1c749ffe7353bc5b1bb4cefe434dcb3a7ae0615c7162fdb776297dc6b1638",
       "imports": [
         "libgcc_s_seh-1.dll",
         "KERNEL32.dll",
@@ -3424,6 +3366,201 @@
         "LGPL"
       ],
       "provider": "signature-verified-msys2-package"
+    },
+    {
+      "path": "runtime/libdvdread-8.dll",
+      "bytes": 197394,
+      "sha256": "435b7a8bc62b4ff4ba4f4c1fde547a88a8c5c848b32cee6278c947ce3bdaf154",
+      "imports": [
+        "KERNEL32.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll"
+      ],
+      "provider": "own-source-build"
+    },
+    {
+      "path": "runtime/libdvdnav-4.dll",
+      "bytes": 130954,
+      "sha256": "37cf3d8555ec2f00f50a6bef46b952bd0576c2db41d4debd6133a6c6bdeca02e",
+      "imports": [
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "libdvdread-8.dll"
+      ],
+      "provider": "mingw-w64-ucrt-x86_64-libdvdnav 7.0.0-2"
+    },
+    {
+      "path": "libmpv-2.dll",
+      "bytes": 3833270,
+      "sha256": "c816cc262818f9ab16bd2bdb67b476f8e16a8103edeb1fbe2b36636868fcddce",
+      "imports": [
+        "avcodec-63.dll",
+        "avdevice-63.dll",
+        "avfilter-12.dll",
+        "avformat-63.dll",
+        "avutil-61.dll",
+        "swresample-7.dll",
+        "swscale-10.dll",
+        "libarchive-13.dll",
+        "libass-9.dll",
+        "libbluray-4.dll",
+        "libcaca-0.dll",
+        "libcdio-21.dll",
+        "libcdio_cdda-2.dll",
+        "libcdio_paranoia-2.dll",
+        "libcurl-4.dll",
+        "libdvdnav-4.dll",
+        "libdvdread-8.dll",
+        "libiconv-2.dll",
+        "libjpeg-8.dll",
+        "liblcms2-2.dll",
+        "lua51.dll",
+        "libplacebo-387.dll",
+        "libshaderc_shared.dll",
+        "libspirv-cross-c-shared.dll",
+        "libuchardet.dll",
+        "libva.dll",
+        "libva_win32.dll",
+        "vulkan-1.dll",
+        "zlib1.dll",
+        "libzimg-2.dll",
+        "ADVAPI32.dll",
+        "AVRT.dll",
+        "dwmapi.dll",
+        "GDI32.dll",
+        "IMM32.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "ntdll.dll",
+        "ole32.dll",
+        "OPENGL32.dll",
+        "api-ms-win-core-path-l1-1-0.dll",
+        "SHCORE.dll",
+        "SHELL32.dll",
+        "USER32.dll",
+        "UxTheme.dll",
+        "VERSION.dll"
+      ],
+      "provider": "own-source-build"
+    },
+    {
+      "path": "runtime/libcdio-21.dll",
+      "provider": "MSYS2-UCRT64",
+      "sha256": "3c420104ef8cc9c914712d0c137cc1b34697aacf747952ca4bbd74be0dd81736",
+      "bytes": 217127,
+      "imports": [
+        "libiconv-2.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "WINMM.dll"
+      ]
+    },
+    {
+      "path": "runtime/libcdio_cdda-2.dll",
+      "provider": "MSYS2-UCRT64",
+      "sha256": "acddc934acf082350de46298c22cff44509de02c4e446cae2a2b64347a6d63dd",
+      "bytes": 61113,
+      "imports": [
+        "libcdio-21.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll",
+        "libwinpthread-1.dll"
+      ]
+    },
+    {
+      "path": "runtime/libcdio_paranoia-2.dll",
+      "provider": "MSYS2-UCRT64",
+      "sha256": "5240faf7da48bad81b7c15d09b62641a2516edd677871d76807ef1b230ff4fba",
+      "bytes": 36018,
+      "imports": [
+        "libcdio_cdda-2.dll",
+        "libcdio-21.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ]
+    },
+    {
+      "path": "runtime/libcodec2.dll",
+      "provider": "MSYS2-UCRT64",
+      "sha256": "8e968afdf8bfdbe1a6f3f22e1e5d472028d4bb12bc326da0a1cd167218f11eb6",
+      "bytes": 1392920,
+      "imports": [
+        "libgcc_s_seh-1.dll",
+        "KERNEL32.dll",
+        "api-ms-win-crt-convert-l1-1-0.dll",
+        "api-ms-win-crt-filesystem-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-locale-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ]
+    },
+    {
+      "path": "runtime/libxevd.dll",
+      "provider": "MSYS2-UCRT64",
+      "sha256": "2772c9717dd05dd9a405b51b215a6be59ac8dfc7d3dd64697e209b5786f1a871",
+      "bytes": 828961,
+      "imports": [
+        "KERNEL32.dll",
+        "api-ms-win-crt-environment-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+        "api-ms-win-crt-math-l1-1-0.dll",
+        "api-ms-win-crt-private-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-string-l1-1-0.dll",
+        "api-ms-win-crt-time-l1-1-0.dll",
+        "api-ms-win-crt-utility-l1-1-0.dll"
+      ]
     }
   ],
   "systemImports": [
@@ -3487,10 +3624,20 @@
   "mpvLocalPatches": [
     {
       "path": "native/mpv-subtitle-stereo.patch",
-      "sha256": "89b487a4ddf1a2a8ed0db04a93c047d542689bf8cbf3ce82d645eaf43d62282a",
-      "description": "Per-eye subtitle geometry and Frame Packing projection; atomic live GPU parallax without decoder or track reloads; recover the seekable video position before feeding a replacement decoder"
+      "sha256": "086e46448144842d55d2af27cdc680acb7b5aae5fc2a083ee7d3787afa8c600b",
+      "description": "Per-eye subtitle geometry and Frame Packing projection; atomic live GPU parallax without decoder or track reloads; recover the seekable video position before feeding a replacement decoder; automatic playable companion audio preference (APAC, AC-4, MPEG-H)"
     }
   ],
   "mvcCommit": "91e2b57c9fcec72839f2193ba1f6cdc9996116be",
-  "mvcTag": "v2026.12.22"
+  "mvcTag": "v2026.12.22",
+  "ffmpegLocalPatches": [
+    {
+      "path": "native/ffmpeg-sacd.patch",
+      "sha256": "9f605f31be00563677f4004da8590446fcf6551056af72d402ea8ba7f5da2e8b"
+    },
+    {
+      "path": "native/sacd.c",
+      "sha256": "3628636fdfe6d67c6d69dcf62ecfbd4e3b133985adf56e496b20e3edb0c21627"
+    }
+  ]
 }

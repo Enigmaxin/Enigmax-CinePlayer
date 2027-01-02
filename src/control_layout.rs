@@ -68,6 +68,7 @@ pub struct Layout {
     pub regions: Vec<(Button, Rect)>,
     pub shelf: Rect,
     pub xr: Option<crate::popup_geometry::Viewport>,
+    pub authored_captions: bool,
 }
 impl Layout {
     pub fn presentation(
@@ -161,6 +162,7 @@ impl Layout {
             regions,
             shelf,
             xr: Some(view),
+            authored_captions: false,
         };
         l.center_rows();
         Some(l)
@@ -183,7 +185,11 @@ impl Layout {
     }
     pub fn panel_top(&self) -> i32 {
         if self.xr.is_some() {
-            self.height * 64 / 100 - self.panel / 2
+            // Keep authored captions fixed. Normal XR placement leaves a bottom margin.
+            let center = if self.authored_captions { 64 } else { 78 };
+            (self.height * center / 100 - self.panel / 2)
+                .min(self.height * 92 / 100 - self.panel)
+                .max(0)
         } else {
             self.height - self.panel
         }
@@ -469,6 +475,7 @@ impl Layout {
             size,
             regions,
             xr: None,
+            authored_captions: false,
             shelf: Rect {
                 x: inset,
                 y: (panel / 12).max(4),
@@ -806,9 +813,12 @@ mod tests {
             for large in [false, true] {
                 let l = Layout::presentation(w, h, true, large, true, p).unwrap();
                 assert_eq!(l.regions.len(), 18);
-                assert_eq!(l.panel_top() + l.panel / 2, l.height * 64 / 100);
+                assert_eq!(
+                    l.panel_top() + l.panel / 2,
+                    (l.height * 78 / 100).min(l.height * 92 / 100 - l.panel / 2)
+                );
                 assert_eq!(l.width, l.xr.unwrap().width * 55 / 100);
-                assert!(l.panel_top() + l.panel <= l.height * 81 / 100);
+                assert!(l.panel_top() + l.panel <= l.height * 92 / 100);
                 let mask = vec![0; (l.width * l.panel * 4) as usize];
                 for (i, e) in project(&mask, &l, p, Glasses::RedCyan).iter().enumerate() {
                     for &(b, r) in &l.regions {

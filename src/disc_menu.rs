@@ -16,6 +16,9 @@ pub struct Info {
 #[derive(Default)]
 pub struct Session {
     pub worker: bool,
+    pub dvd_session: bool,
+    pub media: crate::formats::Media,
+    pub conversion: Option<crate::formats::Conversion>,
     pub native: bool,
     pub validated: bool,
     pub inspected: Option<(String, Info)>,
@@ -25,6 +28,24 @@ pub struct Session {
 
 /// A folder, its BDMV subfolder and index.bdmv refer to the same disc root.
 pub fn source(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("ifo"))
+        && let Some(parent) = path.parent()
+        && parent.file_name().is_some_and(|x| {
+            x.eq_ignore_ascii_case("VIDEO_TS") || x.eq_ignore_ascii_case("AUDIO_TS")
+        })
+    {
+        return parent.into();
+    }
+    if path.is_dir() {
+        for sub in ["PRIVATE/AVCHD", "AVCHD"] {
+            let root = path.join(sub);
+            if root.join("BDMV/index.bdmv").is_file() {
+                return root;
+            }
+        }
+    }
     let bdmv = if path
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("index.bdmv"))
@@ -202,6 +223,7 @@ pub fn native_dependencies(dir: &Path) -> Result<Vec<Library>, String> {
 /// so Java is not retained for subsequent MKV/3D playback.
 pub enum Destination {
     Menu,
+    DvdMenu,
     File,
     Movie,
 }
@@ -257,6 +279,8 @@ pub fn launch(m: &Mpv, s: &mut State, path: &str, destination: Destination) -> R
                 dir.join("config/bdj/persistent"),
             )
             .env("LIBBLURAY_CACHE_ROOT", dir.join("config/bdj/cache"));
+    } else if matches!(destination, Destination::DvdMenu) {
+        command.arg("--dvd-menu-session");
     } else if matches!(destination, Destination::Movie) {
         command.arg("--disc-direct-session");
     }
@@ -291,7 +315,18 @@ pub fn choose(m: &Mpv, s: &mut State, path: &str, info: Info) -> Result<bool, St
         s.disc.decision = Some(path.into());
         return Ok(false);
     }
-    let detail = if info.java {
+    choose_menu(m, s, path, info, false)
+}
+pub fn choose_menu(
+    m: &Mpv,
+    s: &mut State,
+    path: &str,
+    info: Info,
+    dvd: bool,
+) -> Result<bool, String> {
+    let detail = if dvd {
+        "DVD-Video"
+    } else if info.java {
         "Menú BD-J"
     } else {
         "Menú Blu-ray"
@@ -318,7 +353,16 @@ pub fn choose(m: &Mpv, s: &mut State, path: &str, info: Info) -> Result<bool, St
         ],
     )?;
     if choice == 7401 {
-        launch(m, s, path, Destination::Menu)?;
+        launch(
+            m,
+            s,
+            path,
+            if dvd {
+                Destination::DvdMenu
+            } else {
+                Destination::Menu
+            },
+        )?;
         return Ok(true);
     }
     if choice == 7402 {
@@ -345,7 +389,17 @@ pub fn navigate(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
     }
     match id {
         7403 => m.command_async(&["discnav", "menu"], 0),
-        7404 => m.command_async(&["discnav", "popup"], 0),
+        7404 => m.command_async(
+            &[
+                "discnav",
+                if s.disc.dvd_session {
+                    "title-menu"
+                } else {
+                    "popup"
+                },
+            ],
+            0,
+        ),
         7412 if s.disc.native && menu_active(m) => m.command_async(&["discnav", "prev"], 0),
         7406..=7410 if s.disc.native && menu_active(m) => {
             let nav = ["up", "down", "left", "right", "select"][(id - 7406) as usize];
@@ -360,7 +414,16 @@ pub fn navigate(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
 }
 
 fn quick_entries(m: &Mpv) -> Vec<crate::popup::Entry> {
-    remote_entries(menu_active(m))
+    entries_for(m, menu_active(m))
+}
+pub(crate) fn entries_for(m: &Mpv, active: bool) -> Vec<crate::popup::Entry> {
+    let mut rows = remote_entries(active);
+    if m.get("path").as_deref() == Some("dvd://menu")
+        && let Some(e) = rows.iter_mut().find(|e| e.id == 7404)
+    {
+        e.label = crate::i18n::tr("Títulos").into_owned();
+    }
+    rows
 }
 
 pub(crate) fn remote_entries(active: bool) -> Vec<crate::popup::Entry> {
@@ -512,6 +575,10 @@ mod tests {
             m.option(k, v).unwrap();
         }
         m.init().unwrap();
+        m.register_mvc(Box::new(crate::mvc::Registry::new(
+            &root.join("runtime/cine_mvc.dll"),
+        )))
+        .unwrap();
         let mut s = State::new(temp.path(), true);
         s.disc.worker = true;
         s.disc.validated = true;
@@ -621,6 +688,10 @@ mod tests {
             m.option(k, v).unwrap();
         }
         m.init().unwrap();
+        m.register_mvc(Box::new(crate::mvc::Registry::new(
+            &root.join("runtime/cine_mvc.dll"),
+        )))
+        .unwrap();
         let mut s = State::new(temp.path(), true);
         s.disc.worker = true;
         s.disc.validated = true;

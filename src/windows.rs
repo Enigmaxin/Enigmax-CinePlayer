@@ -70,6 +70,7 @@ pub fn choose(
                 0,
                 crate::popup::Entry {
                     id: 0,
+                    literal: false,
                     label: content.chars().take(240).collect(),
                     enabled: false,
                     emphasized: false,
@@ -582,7 +583,15 @@ pub fn player_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
     }
     overlay_message(m, text, error);
 }
+pub fn about(m: &crate::mpv::Mpv, text: &str) {
+    if crate::popup::about(m, text).is_err() && !m.shutdown_requested() {
+        notice("Enigmax CinePlayer", "Acerca de", text, false);
+    }
+}
 pub fn overlay_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
+    overlay_text(m, text, if error { "Error" } else { "Información" }, true);
+}
+fn overlay_text(m: &crate::mpv::Mpv, text: &str, title: &str, accept: bool) {
     let w = m
         .get("osd-width")
         .and_then(|v| v.parse::<i32>().ok())
@@ -593,14 +602,31 @@ pub fn overlay_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
         .unwrap_or(720);
     let width = (w * 2 / 3).clamp(400, 1000).min(w - 16);
     let font = ((h / 13).clamp(22, 64) / 3).clamp(11, 24);
-    let chars = ((width - 60) / (font * 3 / 5).max(1)).max(10) as usize;
+    let chars = ((width - 64) / (font * 4 / 5).max(1)).max(10) as usize;
     let mut entries = Vec::new();
     let text = crate::i18n::tr(text);
     for line in text.lines() {
         let line = line.chars().take(4096).collect::<Vec<_>>();
-        for chunk in line.chunks(chars) {
+        let mut rest = line.as_slice();
+        while !rest.is_empty() {
+            let cut = if rest.len() <= chars
+                || (width >= 400
+                    && rest.starts_with(&['h', 't', 't', 'p', 's'])
+                    && rest.len() <= 48)
+            {
+                rest.len()
+            } else {
+                rest[..chars]
+                    .iter()
+                    .rposition(|c| c.is_whitespace())
+                    .filter(|pos| *pos > chars / 3)
+                    .map_or(chars, |pos| pos + 1)
+            };
+            let (chunk, remainder) = rest.split_at(cut);
+            rest = remainder;
             entries.push(crate::popup::Entry {
                 id: 0,
+                literal: true,
                 label: chunk.iter().collect(),
                 checked: false,
                 enabled: false,
@@ -619,8 +645,11 @@ pub fn overlay_message(m: &crate::mpv::Mpv, text: &str, error: bool) {
             break;
         }
     }
-    entries.push(crate::popup::Entry::action(1, "Aceptar".into()));
-    let _ = crate::popup::show_information(m, if error { "Error" } else { "Información" }, entries);
+    // Do not auto-scroll long informational overlays to a trailing action.
+    if accept {
+        entries.push(crate::popup::Entry::action(1, "Aceptar".into()));
+    }
+    let _ = crate::popup::show_information(m, title, entries);
 }
 impl Menu {
     pub fn new() -> Result<Self, String> {
@@ -666,7 +695,7 @@ impl Menu {
                 self.0,
                 0x10,
                 child.0 as usize,
-                wide(&crate::i18n::tr(text)).as_ptr(),
+                wide(&crate::i18n::tr(text).replace('&', "&&")).as_ptr(),
             )
         };
         if ok == 0 {
@@ -721,6 +750,7 @@ impl Menu {
                 items.push(crate::popup::Entry {
                     id: unsafe { GetMenuItemID(menu, i) },
                     label,
+                    literal: true,
                     checked: state & 8 != 0,
                     enabled: state & 3 == 0,
                     emphasized: false,
@@ -879,9 +909,11 @@ mod menu_tests {
         for id in 10..18 {
             child.item(id, "Opción", id == 12).unwrap();
         }
-        menu.submenu("Avanzado", child).unwrap();
+        menu.submenu("A && B & C", child).unwrap();
         let items = menu.entries().unwrap();
         assert_eq!(items.len(), 2);
+        assert_eq!(items[1].label, "A && B & C");
+        assert!(items[1].literal);
         assert_eq!(items[1].children.len(), 8);
         assert_eq!(items[1].children[2].id, 12);
         assert!(items[1].children[2].checked);
@@ -984,14 +1016,15 @@ fn selected_files(buffer: &[u16], multi: bool) -> Vec<PathBuf> {
 fn choose_files(owner: usize, subtitles: bool, multi: bool) -> Result<Vec<PathBuf>, String> {
     let mut buffer = vec![0u16; 32768];
     let filter = if subtitles {
-        wide(&crate::i18n::tr(
-            "Subtítulos (SRT, ASS, SSA, SUP)\0*.srt;*.ass;*.ssa;*.sup\0Todos los archivos\0*.*\0",
+        wide(&format!(
+            "{}\0*.srt;*.ass;*.ssa;*.sup;*.idx;*.sub;*.vtt;*.ttml;*.dfxp;*.smi;*.sami;*.mpl2;*.jss;*.scc;*.stl\0*.*\0*.*\0",
+            crate::i18n::tr("Subtítulos")
         ))
     } else {
-        let video = "*.mkv;*.mp4;*.iso;*.m2ts;*.bdmv;*.avi;*.mov;*.webm;*.ts;*.mts;*.mpg;*.mpeg;*.vob;*.m4v;*.wmv;*.asf;*.mxf;*.flv;*.3gp;*.ogv;*.m2v;*.mka;*.rm;*.rmvb";
-        let audio = "*.aac;*.ac3;*.eac3;*.dts;*.flac;*.wav;*.mp3;*.m4a;*.ogg;*.opus;*.wma;*.aiff;*.alac;*.mka;*.mp2";
+        let video = "*.mkv;*.mk3d;*.mp4;*.iso;*.m2ts;*.bdmv;*.avi;*.mov;*.webm;*.ts;*.mts;*.mpg;*.mpeg;*.vob;*.m4v;*.wmv;*.asf;*.mxf;*.flv;*.3gp;*.ogv;*.m2v;*.mka;*.rm;*.rmvb;*.ssif;*.mpls;*.ifo;*.3g2;*.f4v;*.dv;*.h264;*.264;*.h265;*.265;*.hevc;*.h266;*.vvc;*.mjpg;*.mjpeg;*.nut;*.ogm;*.trp;*.tp;*.mod;*.tod;*.qt;*.mpv;*.dif;*.dat;*.avs2;*.avs3;*.evc;*.jxs;*.jpegxs";
+        let audio = "*.aac;*.ac3;*.eac3;*.dts;*.flac;*.wav;*.mp3;*.m4a;*.ogg;*.opus;*.wma;*.aiff;*.alac;*.mka;*.mp2;*.wv;*.tta;*.caf;*.thd;*.mlp;*.dtsma;*.dtshd;*.dsf;*.dff;*.aif;*.au;*.amr;*.ape;*.oga;*.m4b;*.cda;*.c2";
         wide(&format!(
-            "{} / Audio / Blu-ray\0{video};{audio}\0{}\0{video}\0Audio\0{audio}\0Blu-ray / UHD\0*.iso;*.bdmv\0*.*\0*.*\0",
+            "{} / Audio / Blu-ray / DVD\0{video};{audio}\0{}\0{video}\0Audio\0{audio}\0Blu-ray / UHD / DVD\0*.iso;*.bdmv;*.mpls;*.ssif;*.ifo\0*.*\0*.*\0",
             crate::i18n::tr("Vídeo"),
             crate::i18n::tr("Vídeo")
         ))

@@ -52,6 +52,7 @@ impl Mailbox {
 pub struct Display {
     worker: Option<Worker>,
     last: Option<(String, bool, u64)>,
+    retry: Option<std::time::Instant>,
     status: String,
 }
 impl Display {
@@ -65,6 +66,8 @@ impl Display {
     pub fn update(&mut self, hwnd: usize, enabled: bool, fps: f64) {
         if let Some(w) = &self.worker {
             while let Ok((code, hz)) = w.reply.try_recv() {
+                self.retry = matches!(code, 3 | -1)
+                    .then(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
                 self.status = match code {
                     0 => "modo conservado / restaurado",
                     1 => "sin frecuencia compatible a resolución nativa",
@@ -83,7 +86,11 @@ impl Display {
             return;
         }
         let key = (
-            identity(hwnd),
+            if enabled {
+                identity(hwnd)
+            } else {
+                String::new()
+            },
             enabled,
             if fps.is_finite() {
                 (fps * 1000.0).round().max(0.0) as u64
@@ -91,7 +98,9 @@ impl Display {
                 0
             },
         );
-        if self.last.as_ref() == Some(&key) {
+        if self.last.as_ref() == Some(&key)
+            && !(enabled && self.retry.is_some_and(|t| std::time::Instant::now() >= t))
+        {
             return;
         }
         if self.worker.is_none() {
@@ -101,12 +110,17 @@ impl Display {
             let worker = thread::Builder::new()
                 .name("display-refresh".into())
                 .spawn(move || {
-                    let context = unsafe { cine_display_create() };
-                    if context.is_null() {
-                        let _ = reply_tx.send((-1, 0.0));
-                        return;
-                    }
+                    let mut context: *mut c_void = std::ptr::null_mut();
                     while let Request::Mode(hwnd, on, fps) = requests.next() {
+                        if context.is_null() {
+                            if on {
+                                context = unsafe { cine_display_create() };
+                            }
+                            if context.is_null() {
+                                let _ = reply_tx.send((if on { -1 } else { 0 }, 0.0));
+                                continue;
+                            }
+                        }
                         let code =
                             unsafe { cine_display_update(context, hwnd, i32::from(on), fps) };
                         let hz = unsafe { cine_display_rate(context, hwnd) };
@@ -130,6 +144,7 @@ impl Display {
         }
         if let Some(w) = &self.worker {
             w.pending.post(Request::Mode(hwnd, enabled, fps));
+            self.retry = None;
             self.last = Some(key);
         }
     }

@@ -6,6 +6,7 @@ mod controls;
 mod detection;
 mod disc_menu;
 mod display;
+mod formats;
 mod i18n;
 mod mpv;
 mod mvc;
@@ -25,6 +26,7 @@ mod stability_audit;
 mod subtitle_clearance;
 mod subtitles;
 mod sync_probe;
+mod text_import;
 mod updater;
 mod ux;
 mod windows;
@@ -48,7 +50,6 @@ fn configure(m: &Mpv, probe: bool, dir: &std::path::Path) -> Result<(), String> 
         ("load-scripts", "no"),
         ("osc", "no"),
         ("osd-bar", "no"),
-        ("script-opts", "osc-idlescreen=no"),
         ("input-default-bindings", "yes"),
         ("input-vo-keyboard", "yes"),
         ("input-terminal", "no"),
@@ -105,7 +106,9 @@ fn configure(m: &Mpv, probe: bool, dir: &std::path::Path) -> Result<(), String> 
     if !script.is_file() {
         return Err("Falta el módulo de controles inferiores".into());
     }
-    m.option("scripts", script.to_str().ok_or("Ruta Unicode inválida")?)?;
+    // mpv parses scripts as a Windows path list, even for one script.
+    let script = script.to_str().ok_or("Ruta Unicode inválida")?;
+    m.option("scripts", &script.replace(';', r"\;"))?;
     m.option(
         "script-opts",
         &format!(
@@ -322,14 +325,25 @@ fn runtime_error(m: &Mpv, dir: &std::path::Path, context: &str, error: &str) {
         ),
     )
     .is_ok();
-    if m.get("idle-active").as_deref() == Some("no") {
-        let notice = i18n::known_message(error).unwrap_or_else(|| {
-            i18n::tr(if logged {
-                "No se pudo completar la operación. Consulta el registro de reproducción."
-            } else {
-                "No se pudo completar la operación."
+    if context == "Archivo" || m.get("idle-active").as_deref() == Some("no") {
+        let notice = error
+            .split_once(" (libmpv ")
+            .and_then(|(_, suffix)| suffix.split_once(')'))
+            .and_then(|(code, _)| code.parse::<i32>().ok())
+            .map(|code| {
+                std::borrow::Cow::Owned(format!(
+                    "{} (libmpv {code})",
+                    i18n::tr("No se pudo reproducir el archivo")
+                ))
             })
-        });
+            .or_else(|| i18n::known_message(error))
+            .unwrap_or_else(|| {
+                i18n::tr(if logged {
+                    "No se pudo completar la operación. Consulta el registro de reproducción."
+                } else {
+                    "No se pudo completar la operación."
+                })
+            });
         let display = format!("{}\n{notice}", i18n::tr(context));
         let _ = m.command_async(&["show-text", &display, "5000"], 0);
     }
@@ -345,27 +359,40 @@ fn track_menus(m: &Mpv, s: &State) -> Result<TrackMenus, String> {
     let mut actions = Vec::new();
     let tracks = windows::Menu::new()?;
     let subs = windows::Menu::new()?;
-    tracks.label("Audio")?;
     if let Some(output) = ux::audio_output(m) {
         let requested = ["PCM", "S/PDIF", "HDMI"][s.passthrough.min(2) as usize];
-        tracks.label(&format!("{requested} → {output}"))?;
+        let actual = if output.starts_with("PCM · ") {
+            let channels = m.get("audio-out-params/hr-channels").unwrap_or_default();
+            if channels.is_empty() {
+                "PCM".into()
+            } else {
+                format!(
+                    "PCM · {}",
+                    if channels == "mono" {
+                        "Mono"
+                    } else {
+                        &channels
+                    }
+                )
+            }
+        } else {
+            output
+        };
+        let label = if requested == "PCM" && actual.starts_with("PCM") {
+            format!("{}: {actual}", i18n::tr("Salida"))
+        } else {
+            format!("{requested} → {actual}")
+        };
+        tracks.label(&label)?;
+        tracks.separator();
     }
-    tracks.separator();
-    subs.label("Subtítulos")?;
-    subs.separator();
     subs.item(300, "Desactivados", m.get("sid").as_deref() == Some("no"))?;
     actions.push((300, Action::Track("sid".into(), "no".into())));
     // One consistent snapshot instead of up to 1,536 synchronous property
     // queries. The decoder can keep working while the native menu is open.
     let snapshot: serde_json::Value =
         serde_json::from_str(&m.get("track-list").unwrap_or_default()).unwrap_or_default();
-    for (i, entry) in snapshot
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(256)
-        .enumerate()
-    {
+    for (i, entry) in snapshot.as_array().into_iter().flatten().enumerate() {
         let kind = entry["type"].as_str().unwrap_or_default();
         if kind != "audio" && kind != "sub" {
             continue;
@@ -377,7 +404,16 @@ fn track_menus(m: &Mpv, s: &State) -> Result<TrackMenus, String> {
         else {
             continue;
         };
-        let id = 400 + i as u32;
+        // Keep legacy identifiers and reserve a disjoint range for large track lists.
+        let id = if i < 256 {
+            400 + i as u32
+        } else {
+            20_000
+                + u32::try_from(i)
+                    .ok()
+                    .filter(|v| *v < 30_000)
+                    .ok_or("Demasiadas pistas")?
+        };
         let label =
             cineplayer_core::track_info::label_with(entry, &track, |s| i18n::tr(s).into_owned());
         let selected = entry["selected"].as_bool().unwrap_or(false);
@@ -460,13 +496,9 @@ fn track_menus(m: &Mpv, s: &State) -> Result<TrackMenus, String> {
     tracks.submenu("Idioma preferido", language)?;
     playback_features::subtitle_menu(&subs, m)?;
     if m.get("current-tracks/sub/external-filename")
-        .is_some_and(|p| p.to_ascii_lowercase().ends_with(".srt"))
+        .is_some_and(|p| s.imports.original(&p) == p && p.to_ascii_lowercase().ends_with(".srt"))
     {
-        subs.item(
-            8587,
-            "Recargar SRT al cambiar",
-            m.user_data("user-data/enigmax-watch-srt").as_deref() == Some("yes"),
-        )?;
+        subs.item(8587, "Recargar SRT al cambiar", m.watching_srt())?;
     }
     if s.input_layout(m).packed() {
         let stereo = windows::Menu::new()?;
@@ -597,7 +629,11 @@ fn build_menu(m: &Mpv, s: &State, remaining: bool) -> Result<(windows::Menu, Men
         "Pantalla completa\tF",
         m.get("fullscreen").as_deref() == Some("yes"),
     )?;
-    root.item(52, "Ventana al tamaño original\t1", false)?;
+    if s.source.is_empty() {
+        root.label("Ventana al tamaño original\t1")?;
+    } else {
+        root.item(52, "Ventana al tamaño original\t1", false)?;
+    }
     root.item(8569, "Información de reproducción", false)?;
     root.item(54, "Ayuda\tF1", false)?;
     root.submenu("Configuración", configuration_menu(s)?)?;
@@ -640,7 +676,19 @@ fn open(m: &Mpv, s: &mut State, sub: bool) -> Result<(), String> {
     if let Some(path) = windows::open_file(owner(m), sub)? {
         let value = path.to_str().ok_or("Ruta no representable como Unicode")?;
         if sub {
-            m.command(&["sub-add", value, "select"])?;
+            let actual = s
+                .imports
+                .prepare(value, m.get("container-fps").and_then(|v| v.parse().ok()))?;
+            if actual == value {
+                m.command(&["sub-add", value, "select"])?;
+            } else {
+                m.command(&[
+                    "sub-add",
+                    &actual,
+                    "select",
+                    path.file_name().and_then(|v| v.to_str()).unwrap_or("SRT"),
+                ])?;
+            }
         } else {
             player::open_media(m, s, value)?;
         }
@@ -671,6 +719,10 @@ fn original(m: &Mpv) -> Result<(), String> {
     m.set("fullscreen", "no")?;
     m.set("window-scale", "1")
 }
+fn about_text(engine: &str, ffmpeg: &str) -> String {
+    i18n::tr(&format!("{APP_NAME_VERSION}\nReproductor multimedia para Windows (x64)\nSoftware gratuito (freeware)\nhttps://github.com/Enigmaxin/Enigmax-CinePlayer\n\nMotor de reproducción: {}\nFFmpeg: {}\n\n¿Se te ocurre alguna mejora o has detectado un problema? Colabora para que la app siga evolucionando:\n\n✉ enigmaxcineplayer@gmail.com",engine,ffmpeg)).into_owned()
+}
+
 fn info(m: &Mpv, s: &State) {
     use cineplayer_core::information::known;
     let get = |key: &str| m.get(key).and_then(|v| known(&v));
@@ -680,7 +732,11 @@ fn info(m: &Mpv, s: &State) {
         lines.push(s.display_title.clone());
     }
     let mut file = vec![filename];
-    if let Some(format) = get("file-format") {
+    if let Some(format) = get("file-format")
+        && !file[0]
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(&format))
+    {
         file.push(format);
     }
     if let Ok(metadata) = std::fs::metadata(&s.source) {
@@ -754,7 +810,11 @@ fn info(m: &Mpv, s: &State) {
                     ("demux-channel-count", "canales"),
                 ] {
                     if let Some(n) = t[key].as_u64().filter(|n| *n > 0) {
-                        details.push(format!("{n} {}", i18n::tr(suffix)));
+                        details.push(if key == "demux-channel-count" && n == 1 {
+                            "Mono".into()
+                        } else {
+                            format!("{n} {}", i18n::tr(suffix))
+                        });
                     }
                 }
                 if let Some(n) = t["demux-bitrate"].as_u64().filter(|n| *n > 0) {
@@ -896,16 +956,14 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
             }
             54 => return help(m, s),
             56 => {
-                windows::player_message(
+                windows::about(
                     m,
-                    &format!(
-                        "{APP_NAME_VERSION}\nReproductor de vídeo para Windows 11 (x64)\n\nMotor de reproducción: {}\nFFmpeg: {}",
-                        m.get("mpv-version")
-                            .unwrap_or_else(|| "No disponible".into()),
-                        m.get("ffmpeg-version")
-                            .unwrap_or_else(|| "No disponible".into())
+                    &about_text(
+                        &m.get("mpv-version")
+                            .unwrap_or_else(|| i18n::tr("No disponible").into_owned()),
+                        &m.get("ffmpeg-version")
+                            .unwrap_or_else(|| i18n::tr("No disponible").into_owned()),
                     ),
-                    false,
                 );
                 return Ok(());
             }
@@ -932,7 +990,8 @@ fn action(m: &Mpv, s: &mut State, a: Action) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let disc_session = args.first().is_some_and(|a| a == "--disc-menu-session");
+    let dvd_session = args.first().is_some_and(|a| a == "--dvd-menu-session");
+    let disc_session = dvd_session || args.first().is_some_and(|a| a == "--disc-menu-session");
     let disc_direct = args.first().is_some_and(|a| a == "--disc-direct-session");
     if disc_session || disc_direct {
         args.remove(0);
@@ -949,7 +1008,7 @@ fn run() -> Result<(), String> {
     // Declared before m so its HICONs outlive the mpv window on every exit path.
     let mut branding = windows::Branding::new()?;
     let mut controls = controls::Controls::default();
-    let _disc_dependencies = if disc_session {
+    let _disc_dependencies = if disc_session && !dvd_session {
         disc_menu::native_dependencies(dir)?
     } else {
         Vec::new()
@@ -957,7 +1016,9 @@ fn run() -> Result<(), String> {
     let mut m = Mpv::new(&dir.join("libmpv-2.dll"))?;
     configure(&m, probe, dir)?;
     if disc_session {
-        disc_menu::runtime_ready(dir)?;
+        if !dvd_session {
+            disc_menu::runtime_ready(dir)?;
+        }
         m.option("disc-menu", "yes")?;
     }
     if let Ok(value) = std::env::var("ENIGMAX_DISC_FULLSCREEN") {
@@ -1013,6 +1074,7 @@ fn run() -> Result<(), String> {
     let mut output = None;
     state.ux.private = std::env::var_os("ENIGMAX_PRIVATE").is_some();
     state.disc.worker = disc_session;
+    state.disc.dvd_session = dvd_session;
     if disc_direct {
         state.disc.decision = Some(
             std::path::absolute(&args[0])
@@ -1159,7 +1221,7 @@ fn run() -> Result<(), String> {
             break;
         }
         // Loading, structural probes and position restoration need timed wakeups. Normal
-        // playback sleeps until libmpv delivers an event; no resident polling.
+        // playback sleeps until libmpv delivers an event unless watching a subtitle.
         let e = m.wait(if probe {
             0.2
         } else if player::loading(&state)
@@ -1249,6 +1311,8 @@ fn run() -> Result<(), String> {
                 .or_else(|| m.get("path"));
             if let Some(path) = incoming
                 && !path.starts_with("bd://")
+                && !path.starts_with("dvd://")
+                && !path.starts_with("dvda://")
                 && !path.starts_with("cine-mvc://")
                 && !path.starts_with("cine-disc://")
                 && path != state.source
@@ -1361,6 +1425,8 @@ fn run() -> Result<(), String> {
             state.features.loaded();
             if let Some(path) = m.get("path")
                 && !path.starts_with("bd://")
+                && !path.starts_with("dvd://")
+                && !path.starts_with("dvda://")
                 && !path.starts_with("cine-mvc://")
                 && !path.starts_with("cine-disc://")
                 && path != state.source
@@ -1385,7 +1451,7 @@ fn run() -> Result<(), String> {
                     .filter(|v| !v.is_empty());
             }
         }
-        if id == 22 && matches!(reply.0, 100 | 101 | 106) {
+        if id == 22 && matches!(reply.0, 100 | 101 | 106 | 113) {
             state.features.invalidate();
         }
         if id == 22 && reply.0 == 109 {
@@ -1696,12 +1762,6 @@ fn run() -> Result<(), String> {
             }
             runtime_error(&m, dir, "Detección estructural 3D", &error);
         }
-        if let Err(e) = controls.sync(&m, &state) {
-            if probe {
-                return Err(e);
-            }
-            runtime_error(&m, dir, "Controles", &e);
-        }
         if !state.pending_load
             && let Err(error) = state.features.apply(&m, state.passthrough)
         {
@@ -1709,6 +1769,12 @@ fn run() -> Result<(), String> {
                 return Err(error);
             }
             runtime_error(&m, dir, "Opciones de reproducción", &error);
+        }
+        if let Err(e) = controls.sync(&m, &state) {
+            if probe {
+                return Err(e);
+            }
+            runtime_error(&m, dir, "Controles", &e);
         }
         if let Err(error) = state.features.poll(
             &m,
@@ -1879,6 +1945,215 @@ fn main() {
 mod tests {
     use super::*;
     use cineplayer_core::stereo::Settings;
+    #[test]
+    fn portable_root_with_list_separators_keeps_script_and_shader_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Sala;; Cine 正");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(
+            dir.join("assets/enigmax_controls.lua"),
+            r#"
+            mp.observe_property('glsl-shaders','native',function(_,v)
+                if v and #v==1 then mp.set_property('user-data/qa-shader', v[1]) end
+            end)"#,
+        )
+        .unwrap();
+        let mut m =
+            Mpv::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("libmpv-2.dll"))
+                .unwrap();
+        configure(&m, true, &dir).unwrap();
+        m.init().unwrap();
+        let path = dir.join("fx.glsl");
+        let path = path.to_str().unwrap();
+        player::set_shader(&m, path).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while m.user_data("user-data/qa-shader").as_deref() != Some(path) {
+            assert!(std::time::Instant::now() < end);
+            m.wait(0.02);
+        }
+    }
+    #[test]
+    #[ignore = "ENIGMAX_MEDIA_CASES: private read-only playback fixtures"]
+    fn formats140_real_transports() {
+        use std::path::Path;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for spec in std::env::var("ENIGMAX_MEDIA_CASES").unwrap().lines() {
+            let (kind, path) = spec.split_once('|').unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+            configure(&m, true, root).unwrap();
+            m.option("vo", "null").unwrap();
+            m.option("ao", "null").unwrap();
+            m.option("pause", "yes").unwrap();
+            if kind == "menu" {
+                m.option("disc-menu", "yes").unwrap();
+            }
+            m.init().unwrap();
+            m.register_mvc(Box::new(mvc::Registry::new(
+                &root.join("runtime/cine_mvc.dll"),
+            )))
+            .unwrap();
+            let mut s = State::new(temp.path(), true);
+            s.disc.worker = kind == "menu";
+            s.disc.dvd_session = s.disc.worker;
+            if kind == "mvc" {
+                s.prefs.layout = Layout::Mvc;
+                s.prefs.output = Output::Original;
+            }
+            eprintln!("CASE {kind} {path}");
+            player::load(&m, &mut s, path, None).unwrap();
+            if matches!(kind, "dsd_msbf" | "dst" | "codec2" | "aac") {
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while m.get("audio-params/samplerate").is_none() || m.get("time-pos").is_none() {
+                    assert!(Instant::now() < deadline, "audio load: {path}");
+                    m.wait(0.01);
+                }
+                assert_eq!(m.get("audio-codec-name").as_deref(), Some(kind));
+                if kind == "aac" {
+                    assert_eq!(m.get("aid").as_deref(), Some("2"));
+                }
+                if matches!(kind, "dsd_msbf" | "dst") {
+                    assert_eq!(s.disc.media, formats::Media::Sacd);
+                    assert_eq!(m.get("chapter-list/count").as_deref(), Some("2"));
+                }
+                for target in [2.4, 0.15, 3.8, 0.0] {
+                    m.command(&["seek", &target.to_string(), "absolute+exact"])
+                        .unwrap();
+                    while m.get("seeking").as_deref() != Some("no")
+                        || m.get("time-pos")
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .is_none_or(|t| (t - target).abs() > 0.06)
+                    {
+                        assert!(
+                            Instant::now() < deadline,
+                            "seek {path} {target} {:?}",
+                            m.get("time-pos")
+                        );
+                        m.wait(0.01);
+                    }
+                }
+                continue;
+            }
+            let end = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < end
+                && (m.get("video-params/w").is_none() || m.get("time-pos").is_none())
+            {
+                m.wait(0.01);
+            }
+            eprintln!(
+                "Transport {:?} {:?} {:?} {:?} {:?}",
+                m.get("path"),
+                m.get("video-params/w"),
+                m.get("chapter-list/count"),
+                m.get("audio-codec-name"),
+                m.get("duration")
+            );
+            if kind == "pair" {
+                let tt = std::env::var("ENIGMAX_TTML").unwrap();
+                let file = s.imports.prepare(&tt, None).unwrap();
+                m.command(&["sub-add", &file, "select"]).unwrap();
+                m.command(&["seek", "0.5", "absolute+exact"]).unwrap();
+                let until = Instant::now() + Duration::from_secs(6);
+                while m.get("sub-text").as_deref() != Some("Hola") {
+                    m.wait(0.01);
+                    assert!(Instant::now() < until);
+                }
+                assert_eq!(s.imports.original(&file), tt);
+                s.pending_load = false;
+                for (id, width, height) in [
+                    (1007, 640, 240),
+                    (1008, 320, 240),
+                    (1009, 320, 240),
+                    (1010, 640, 240),
+                    (1011, 640, 240),
+                    (1012, 640, 180),
+                    (1013, 320, 180),
+                    (1014, 320, 360),
+                    (1015, 320, 240),
+                    (1000, 320, 240),
+                ] {
+                    if id == 1011 {
+                        s.disc.conversion = Some(
+                            formats::conversion(
+                                &m,
+                                id,
+                                Some(std::env::var("ENIGMAX_RIGHT_EYE").unwrap()),
+                            )
+                            .unwrap(),
+                        );
+                        player::load(&m, &mut s, path, None).unwrap();
+                    } else {
+                        player::action(&m, &mut s, id).unwrap();
+                    }
+                    let end = Instant::now() + Duration::from_secs(8);
+                    eprintln!("input {id}");
+                    loop {
+                        let event = m.wait(0.01);
+                        if event.id == 8 {
+                            s.pending_load = false;
+                        }
+                        if !s.pending_load
+                            && m.get("video-params/w") == Some(width.to_string())
+                            && m.get("video-params/h") == Some(height.to_string())
+                        {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < end,
+                            "{:?} {:?} {:?}",
+                            m.get("lavfi-complex"),
+                            m.get("video-params/w"),
+                            m.get("video-params/h")
+                        );
+                    }
+                    assert!(m.get("audio-codec-name").is_some());
+                }
+            }
+            let w = match kind {
+                "mpls" => "1280",
+                "spatial" => "3840",
+                "pair" => "320",
+                "mvc" => "3840",
+                "ssif" => "1920",
+                "mjpeg" | "avs2" | "avs3" | "evc" | "jpegxs" => "320",
+                "dvd" | "menu" => "720",
+                _ => panic!(),
+            };
+            assert_eq!(m.get("video-params/w").as_deref(), Some(w));
+            if kind == "mpls" {
+                assert_eq!(s.title, 1060);
+                assert_eq!(m.get("path").as_deref(), Some("bd://mpls/01060"));
+            }
+            if kind == "spatial" {
+                assert_eq!(s.disc.media, formats::Media::Spatial(1, 0));
+                assert_eq!(s.input_layout(&m), Layout::FullSbs);
+            }
+            if kind == "dvd" {
+                assert_eq!(m.get("chapter-list/count").as_deref(), Some("3"));
+            }
+            if kind == "ssif" {
+                assert_eq!(s.input_layout(&m), Layout::Mvc);
+            }
+            m.set("pause", "no").unwrap();
+            let end = Instant::now() + Duration::from_secs(6);
+            while !m
+                .get("time-pos")
+                .and_then(|p| p.parse::<f64>().ok())
+                .is_some_and(|p| p > 0.15)
+            {
+                m.wait(0.01);
+                assert!(Instant::now() < end, "no clock");
+            }
+            if kind == "dvd" {
+                m.command(&["seek", "6.0", "absolute+exact"]).unwrap();
+                let end = Instant::now() + Duration::from_secs(5);
+                while m.get("chapter").as_deref() != Some("1") {
+                    m.wait(0.01);
+                    assert!(Instant::now() < end, "chapter {:?}", m.get("time-pos"));
+                }
+            }
+        }
+    }
     #[test]
     fn quit_enters_terminal_state_before_pending_control_replies() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2366,14 +2641,19 @@ mod tests {
             }
             assert!(player::fallback_disc(&m, &mut state).unwrap());
             pump(&mut m, &mut state, |m, s| {
-                !s.pending_load && m.get("video-params/w").is_some()
+                // Stream metadata can precede the first decoded frame.
+                !s.pending_load
+                    && m.get("video-params/w").is_some()
+                    && m.with_frame("video", |w, h, _, bytes| {
+                        w > 0 && h > 0 && !bytes.is_empty()
+                    })
+                    .unwrap_or(false)
             });
             assert!(state.disc_direct && m.get("path").unwrap().starts_with("cine-disc://"));
             assert!(
                 !player::fallback_disc(&m, &mut state).unwrap(),
                 "No retry loops"
             );
-            assert!(!m.screenshot_pixels_kind("video").unwrap().2.is_empty());
             println!("Recovered synthetic disc after native error, no retry loop");
         }
         std::fs::write(&mpls, playlist(2)).unwrap();

@@ -114,6 +114,7 @@ pub struct Features {
     pub prefs: Preferences,
     saved_visual: Option<VisualPreferences>,
     applied: Option<(Preferences, u8)>,
+    applied_codec: Option<String>,
     last_tick: Instant,
     cache_cap: u64,
     cache_seconds: f64,
@@ -133,6 +134,7 @@ impl Default for Features {
             prefs: Preferences::default(),
             saved_visual: None,
             applied: None,
+            applied_codec: None,
             last_tick: Instant::now(),
             cache_cap: 0,
             cache_seconds: 2.0,
@@ -174,7 +176,7 @@ pub fn cache_budget(bitrate: f64, low: bool, stalled: bool) -> (u64, f64) {
     } else {
         32_000_000.0
     };
-    let max = if low { 32 } else { 128 } * 1024 * 1024;
+    let max = if low { 16 } else { 128 } * 1024 * 1024;
     (
         ((rate / 8.0 * seconds * 1.25) as u64).clamp(16 * 1024 * 1024, max),
         seconds,
@@ -226,20 +228,26 @@ impl Features {
             return Ok(());
         }
         let p = &self.prefs;
+        let codec = m.get("current-tracks/sub/codec");
+
+        let srt = matches!(codec.as_deref(), Some("srt" | "subrip"));
+        // A direct file/track change may precede the property notification.
+        let previous = self
+            .applied
+            .as_ref()
+            .filter(|_| self.applied_codec == codec)
+            .map(|(prefs, _)| prefs);
         let bitmap = matches!(
-            m.get("current-tracks/sub/codec").as_deref(),
+            codec.as_deref(),
             Some("hdmv_pgs_subtitle" | "pgs" | "dvd_subtitle" | "dvb_subtitle")
         );
         // ASS authoring is preserved by default, including paired 3D positions.
         for (k, v) in [
-            (
-                "sub-scale",
-                if subtitle_is_srt(m) { p.sub_scale } else { 1.0 }.to_string(),
-            ),
+            ("sub-scale", if srt { p.sub_scale } else { 1.0 }.to_string()),
             ("sub-color", p.sub_color.clone()),
             (
                 "sub-ass-override",
-                if subtitle_is_srt(m) {
+                if srt {
                     "scale"
                 } else if bitmap {
                     "yes"
@@ -249,14 +257,30 @@ impl Features {
                 .into(),
             ),
         ] {
+            // Track changes invalidate applied. Never reconfigure libass for
+            // unrelated preference changes, especially during live edits.
+            if let Some(old) = previous {
+                let changed = match k {
+                    "sub-scale" => srt && old.sub_scale != p.sub_scale,
+                    "sub-color" => srt && old.sub_color != p.sub_color,
+                    _ => false,
+                };
+                if !changed {
+                    continue;
+                }
+            }
             m.set(k, &v)?;
         }
         if m.user_data("user-data/enigmax-xr").as_deref() == Some("yes") {
             crate::subtitle_clearance::refresh(m)?;
         }
-        m.set("sub-ass-style-overrides", "")?;
-        let style = if subtitle_is_srt(m) { p.style } else { [0; 5] };
-        if style != [0; 5] || self.style_defaults.is_some() {
+        if previous.is_none() {
+            m.set("sub-ass-style-overrides", "")?;
+        }
+        let style = if srt { p.style } else { [0; 5] };
+        if (style != [0; 5] || self.style_defaults.is_some())
+            && previous.is_none_or(|old| old.style != p.style)
+        {
             let keys = [
                 "sub-outline-size",
                 "sub-shadow-offset",
@@ -293,7 +317,9 @@ impl Features {
                 self.style_defaults = None;
             }
         }
-        m.set("deinterlace", if p.deinterlace { "auto" } else { "no" })?;
+        if previous.is_none_or(|old| old.deinterlace != p.deinterlace) {
+            m.set("deinterlace", if p.deinterlace { "auto" } else { "no" })?;
+        }
         let filter = match (passthrough, p.audio_mode) {
             (0, 1) => Some(
                 "@enigmax-night:lavfi=[acompressor=threshold=0.125:ratio=3:attack=20:release=250:makeup=1.5,alimiter=limit=0.95:level=false]",
@@ -317,14 +343,20 @@ impl Features {
             }
             self.applied_audio = Some(audio_key);
         }
-        m.command(&[
-            "script-message-to",
-            "enigmax_controls",
-            "stereo-cursor",
-            if p.cursor { "yes" } else { "no" },
-        ])?;
+        if previous.is_none_or(|old| old.cursor != p.cursor) {
+            m.command(&[
+                "script-message-to",
+                "enigmax_controls",
+                "stereo-cursor",
+                if p.cursor { "yes" } else { "no" },
+            ])?;
+        }
+        self.applied_codec = codec;
         self.applied = Some((self.prefs.clone(), passthrough));
         Ok(())
+    }
+    pub fn authored_captions(&self) -> bool {
+        matches!(self.applied_codec.as_deref(), Some("ass" | "ssa"))
     }
     pub fn invalidate(&mut self) {
         self.applied = None;
@@ -345,11 +377,13 @@ impl Features {
             return Ok(());
         }
         let active = !pending && m.get("idle-active").as_deref() == Some("no");
-        let win = m.get("window-id").and_then(|v| v.parse().ok()).unwrap_or(0);
-        let fullscreen = m.get("fullscreen").as_deref() == Some("yes");
-        let fps = number(m, "container-fps");
-        self.display
-            .update(win, self.prefs.refresh && active && fullscreen, fps);
+        // Avoid three synchronous player queries on every tick in the default mode.
+        if self.prefs.refresh && active && m.get("fullscreen").as_deref() == Some("yes") {
+            let win = m.get("window-id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            self.display.update(win, true, number(m, "container-fps"));
+        } else {
+            self.display.update(0, false, 0.);
+        }
         if !active {
             return Ok(());
         }
@@ -374,10 +408,12 @@ impl Features {
             // Hysteresis: grow during a file, reset at FILE_LOADED. No allocation
             // of raw MVC frames; this policy only bounds compressed demux packets.
             if cap > self.cache_cap || seconds > self.cache_seconds {
-                self.cache_cap = cap.max(self.cache_cap);
-                self.cache_seconds = seconds.max(self.cache_seconds);
-                m.set("demuxer-max-bytes", &self.cache_cap.to_string())?;
-                m.set("demuxer-readahead-secs", &self.cache_seconds.to_string())?;
+                let next_cap = cap.max(self.cache_cap);
+                let next_seconds = seconds.max(self.cache_seconds);
+                m.set("demuxer-max-bytes", &next_cap.to_string())?;
+                m.set("demuxer-readahead-secs", &next_seconds.to_string())?;
+                self.cache_cap = next_cap;
+                self.cache_seconds = next_seconds;
             }
         } else if !raw {
             let cap = if low {
@@ -993,25 +1029,46 @@ pub fn screen_and_tracks(m: &Mpv, s: &mut State, loaded: bool) -> Result<(), Str
             let available: Value =
                 serde_json::from_str(&m.get("audio-device-list").unwrap_or_default())
                     .unwrap_or_default();
-            let device = if device.is_empty()
+            // A missing receiver must not transfer its bitstream policy to the default speakers.
+            let (device, mode) = if device.is_empty()
                 || available
                     .as_array()
                     .is_some_and(|a| a.iter().any(|v| v["name"] == device))
             {
-                device
+                (device, mode)
             } else {
-                ""
+                ("", 0)
             };
-            m.set(
-                "audio-device",
-                if device.is_empty() { "auto" } else { device },
-            )?;
+            let old_device = m.get("audio-device").unwrap_or_else(|| "auto".into());
+            let old_ex = m.get("audio-exclusive").unwrap_or_else(|| "no".into());
+            let old_spdif = m.get("audio-spdif").unwrap_or_default();
+            let target = if device.is_empty() { "auto" } else { device };
+            let result = (|| {
+                if old_device != target {
+                    if !old_spdif.is_empty() {
+                        m.set("audio-spdif", "")?;
+                    }
+                    if old_ex == "yes" {
+                        m.set("audio-exclusive", "no")?;
+                    }
+                    m.set("audio-device", target)?;
+                }
+                m.set("audio-exclusive", if mode == 0 { "no" } else { "yes" })?;
+                m.set(
+                    "audio-spdif",
+                    ["", "ac3,dts", "ac3,eac3,dts,dts-hd,truehd"][mode as usize],
+                )
+            })();
+            if let Err(error) = result {
+                let _ = m.set("audio-spdif", "");
+                let _ = m.set("audio-exclusive", "no");
+                if m.set("audio-device", &old_device).is_ok() {
+                    let _ = m.set("audio-exclusive", &old_ex);
+                    let _ = m.set("audio-spdif", &old_spdif);
+                }
+                return Err(error);
+            }
             s.device = device.to_owned();
-            m.set("audio-exclusive", if mode == 0 { "no" } else { "yes" })?;
-            m.set(
-                "audio-spdif",
-                ["", "ac3,dts", "ac3,eac3,dts,dts-hd,truehd"][mode as usize],
-            )?;
             s.passthrough = mode;
             s.hdr_sdr = v["hdr_sdr"].as_bool().unwrap_or(false);
 
@@ -1038,6 +1095,34 @@ pub fn screen_and_tracks(m: &Mpv, s: &mut State, loaded: bool) -> Result<(), Str
     }
     Ok(())
 }
+fn spanish_variant(v: &Value) -> Option<u8> {
+    let mut tag = v["lang"].as_str()?.split(['-', '_']);
+    let base = tag.next()?;
+    if !["es", "spa", "esp"]
+        .iter()
+        .any(|b| base.eq_ignore_ascii_case(b))
+    {
+        return None;
+    }
+    let region = tag
+        .take_while(|t| t.len() > 1)
+        .find(|t| t.len() == 2 || *t == "419");
+    Some(match region {
+        Some(r) if r.eq_ignore_ascii_case("es") => 3,
+        Some(r)
+            if [
+                "419", "mx", "ar", "bo", "br", "cl", "co", "cr", "cu", "do", "ec", "gt", "hn",
+                "ni", "pa", "pe", "pr", "py", "sv", "uy", "ve",
+            ]
+            .iter()
+            .any(|c| r.eq_ignore_ascii_case(c)) =>
+        {
+            4
+        }
+        _ => 2,
+    })
+}
+
 fn select_tracks(rows: &[Value], rule: u8) -> Vec<(&'static str, i64)> {
     if rule == 0 {
         return vec![];
@@ -1050,24 +1135,12 @@ fn select_tracks(rows: &[Value], rule: u8) -> Vec<(&'static str, i64)> {
                 .to_ascii_lowercase()
                 .replace('_', "-")
         };
-        let rank = |v: &Value| match lang(v).as_str() {
-            "es-es" | "spa-es" => {
-                if rule == 3 {
-                    4
-                } else {
-                    3
-                }
-            }
-            "es-419" | "es-mx" | "es-ar" | "es-co" | "es-cl" | "spa-419" => {
-                if rule == 4 {
-                    4
-                } else {
-                    3
-                }
-            }
-            "es" | "spa" | "esp" => 2,
-            _ if v["original"] == true => 1,
-            _ => 0,
+        let rank = |v: &Value| match spanish_variant(v) {
+            Some(2) => 2,
+            Some(r) if r == rule => 4,
+            Some(_) => 3,
+            None if v["original"] == true => 1,
+            None => 0,
         };
         let mut result = vec![];
         if let Some((_, track)) = rows
@@ -1115,22 +1188,24 @@ fn select_tracks(rows: &[Value], rule: u8) -> Vec<(&'static str, i64)> {
         }
         return result;
     }
-    let spanish = |v: &&Value| {
-        v["lang"].as_str().is_some_and(|s| {
-            matches!(
-                s.to_ascii_lowercase().as_str(),
-                "es" | "spa" | "esp" | "es-es"
-            )
-        })
-    };
+    let spanish = |v: &&Value| spanish_variant(v).is_some();
     let audio = rows
         .iter()
         .filter(|v| v["type"] == "audio" && v["commentary"] != true)
         .collect::<Vec<_>>();
+    let accessibility = |v: &&Value| v["visual-impaired"] == true || v["hearing-impaired"] == true;
     let aid = if rule == 1 {
-        audio.iter().copied().find(spanish)
+        audio
+            .iter()
+            .copied()
+            .filter(spanish)
+            .min_by_key(accessibility)
     } else {
-        audio.iter().copied().find(|v| v["original"] == true)
+        audio
+            .iter()
+            .copied()
+            .filter(|v| v["original"] == true)
+            .min_by_key(accessibility)
     }
     .and_then(|v| v["id"].as_i64());
     let sub = rows
@@ -1241,6 +1316,7 @@ mod tests {
                 m.seek(0.5, true).unwrap();
                 spin(&mut m, &mut s, 0.2);
                 action(&m, &mut s, 7131).unwrap();
+                assert_eq!(s.features.authored_captions(), *kind == "ass");
                 crate::player::apply(&m, &mut s).unwrap();
                 m.set("pause", "no").unwrap();
                 spin(&mut m, &mut s, 0.08);
@@ -1398,11 +1474,14 @@ mod tests {
         let key = screen_key(&m);
         assert!(!key.is_empty(), "No monitor identity for the player window");
         let mut profiles = json!({});
-        profiles[&key] = json!({"hdr_sdr":true,"device":"missing-device-for-qa","passthrough":0,"audio_delay":0.3});
+        profiles[&key] = json!({"hdr_sdr":true,"device":"missing-device-for-qa","passthrough":2,"audio_delay":0.3});
         write(&dir.path().join("config/screens.json"), &profiles).unwrap();
         s.automatic = true;
         screen_and_tracks(&m, &mut s, false).unwrap();
         assert!(s.hdr_sdr);
+        assert_eq!(s.passthrough, 0);
+        assert_eq!(m.get("audio-exclusive").as_deref(), Some("no"));
+        assert_eq!(m.get("audio-spdif").as_deref(), Some(""));
         assert!(
             s.device.is_empty(),
             "Missing audio device must fall back to auto"
@@ -1455,6 +1534,46 @@ mod tests {
             cache_budget(100_000_000.0, false, true).0
                 > cache_budget(100_000_000.0, false, false).0
         );
+    }
+    #[test]
+    fn prefer_main_audio_without_removing_accessible_fallback() {
+        let rows = [
+            json!({"type":"audio","id":1,"lang":"es","original":true,"visual-impaired":true}),
+            json!({"type":"audio","id":2,"lang":"es","original":true}),
+        ];
+        for rule in [1, 2] {
+            assert_eq!(select_tracks(&rows, rule)[0], ("aid", 2));
+            assert_eq!(select_tracks(&rows[..1], rule)[0], ("aid", 1));
+        }
+        assert_eq!(cache_budget(1e12, true, true).0, 16 * 1024 * 1024);
+    }
+    #[test]
+    fn language_variants_match_generic_preferences() {
+        for code in [
+            "es",
+            "ES_es",
+            "es-MX",
+            "es-419",
+            "es_AR",
+            "es-PE",
+            "spa-ES",
+            "spa-Latn-CO",
+            "esp",
+        ] {
+            let rows = [
+                json!({"id":1,"type":"audio","lang":"eng","original":true}),
+                json!({"id":2,"type":"audio","lang":code}),
+                json!({"id":3,"type":"sub","lang":code}),
+                json!({"id":4,"type":"sub","lang":code,"forced":true}),
+            ];
+            assert_eq!(select_tracks(&rows, 1), vec![("aid", 2), ("sid", 4)]);
+            assert_eq!(select_tracks(&rows, 2), vec![("aid", 1), ("sid", 3)]);
+            assert_eq!(select_tracks(&rows, 3), vec![("aid", 2), ("sid", 4)]);
+            assert_eq!(select_tracks(&rows, 4), vec![("aid", 2), ("sid", 4)]);
+        }
+        for code in ["est", "esl", "spaX", "en-ES", "eu-ES"] {
+            assert_eq!(spanish_variant(&json!({"lang":code})), None);
+        }
     }
     #[test]
     fn regional_audio_priority_respects_flags_and_forced_subs() {

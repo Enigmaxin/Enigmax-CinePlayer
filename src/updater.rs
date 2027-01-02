@@ -225,7 +225,7 @@ fn check(manual: bool, shutdown: &crate::mpv::Shutdown) -> Result<(), String> {
             // The helper has verified the download and holds a handle to this
             // process. It exclusively owns the temporary directory from now on.
             let _ = temp.keep();
-            shutdown.request();
+            shutdown.request_update(ready);
             return Ok(());
         }
         if let Some(status) = helper.try_wait().map_err(|e| e.to_string())? {

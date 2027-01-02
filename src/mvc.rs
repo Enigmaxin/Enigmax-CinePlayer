@@ -296,6 +296,9 @@ impl Registry {
         *guard = Some(api.clone());
         Ok(api)
     }
+    pub fn media(&self, path: &Path) -> Result<crate::formats::Media, String> {
+        crate::formats::inspect(path, &self.api()?._library)
+    }
     pub fn titles(&self, path: &str) -> Result<Vec<Title>, String> {
         titles(self.api()?, path, None)
     }
@@ -364,7 +367,12 @@ pub struct Prepared {
     engine: Engine,
 }
 pub enum Completion {
-    Validated(std::path::PathBuf, bool, Option<String>),
+    Validated(
+        std::path::PathBuf,
+        bool,
+        Option<String>,
+        crate::formats::Media,
+    ),
     Menu(crate::disc_menu::Info),
     Titles(Vec<Title>),
     Stream(Prepared),
@@ -519,7 +527,8 @@ impl Loader {
                                 let path = crate::disc_menu::source(&path);
                                 let metadata = path.metadata().map_err(|e| e.to_string())?;
                                 let key = cineplayer_core::history::History::identity(&path);
-                                Ok(Completion::Validated(path, metadata.is_dir(), key))
+                                let media = crate::formats::inspect(&path, &engine._library)?;
+                                Ok(Completion::Validated(path, metadata.is_dir(), key, media))
                             })
                     } else if job.kind == Kind::MenuRuntime {
                         crate::disc_menu::inspect_navigation(&engine.runtime, &job.path)

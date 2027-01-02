@@ -105,7 +105,21 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
     {
         format!("{language} · {} {track}", translate("Pista"))
     } else {
-        format!("{language} · {title}")
+        let compact = if title.chars().count() > 32 {
+            let tail: Vec<_> = title.chars().rev().take(14).collect();
+            format!(
+                "{}…{}",
+                title.chars().take(15).collect::<String>(),
+                tail.iter().rev().collect::<String>()
+            )
+        } else {
+            title.clone()
+        };
+        if lang.is_empty() || lang == "und" {
+            format!("{track} · {compact}")
+        } else {
+            format!("{language} · {track} · {compact}")
+        }
     };
     let raw = field(row, "codec");
     let profile = field(row, "codec-profile");
@@ -138,7 +152,13 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
             .as_u64()
             .or_else(|| row["audio-channels"].as_u64())
             .filter(|n| *n > 0 && *n <= 64)
-            .map(|n| format!(" · {n} {}", translate("canales")))
+            .map(|n| {
+                if n == 1 {
+                    " · Mono".to_string()
+                } else {
+                    format!(" · {n} {}", translate("canales"))
+                }
+            })
             .or_else(|| {
                 row["audio-channels"]
                     .as_str()
@@ -176,6 +196,17 @@ pub fn label_with(row: &Value, track: &str, translate: impl Fn(&str) -> String) 
 mod tests {
     use super::*;
     #[test]
+    fn long_titles_remain_distinct_and_mono_is_not_plural() {
+        let row = serde_json::json!({"type":"audio","codec":"aac","demux-channel-count":1,"title":format!("{} Versión final","冒険".repeat(45))});
+        let first = label(&row, "257");
+        assert!(
+            first.starts_with("257 · ")
+                && first.contains("Versión final")
+                && first.ends_with("AAC · Mono")
+        );
+        assert_ne!(first, label(&row, "258"));
+    }
+    #[test]
     fn short_codes_and_duplicate_metadata() {
         let v = serde_json::json!({"lang":"spa","title":"Español","codec":"ass","forced":true});
         assert_eq!(short_language(&v), "ES");
@@ -189,17 +220,17 @@ mod tests {
     #[test]
     fn language_codec_and_channels_come_from_each_track() {
         let a = serde_json::json!({"type":"audio","lang":"spa","title":"Doblaje","codec":"dts","codec-profile":"DTS-HD MA","demux-channel-count":6});
-        assert_eq!(label(&a, "2"), "Español · Doblaje\nDTS-HD MA · 6 canales");
+        assert_eq!(
+            label(&a, "2"),
+            "Español · 2 · Doblaje\nDTS-HD MA · 6 canales"
+        );
         let sub = serde_json::json!({"type":"sub","lang":"eng","codec":"hdmv_pgs_subtitle"});
         assert_eq!(label(&sub, "1"), "Inglés · Pista 1\nPGS");
     }
     #[test]
     fn missing_metadata_is_not_guessed_from_the_title() {
         let a = serde_json::json!({"type":"audio","title":"Atmos Spanish","codec":"truehd"});
-        assert_eq!(
-            label(&a, "1"),
-            "Idioma sin especificar · Atmos Spanish\nDolby TrueHD"
-        );
+        assert_eq!(label(&a, "1"), "1 · Atmos Spanish\nDolby TrueHD");
         assert_eq!(
             label(&serde_json::json!({}), "1"),
             "Idioma sin especificar · Pista 1\nCódec sin especificar"

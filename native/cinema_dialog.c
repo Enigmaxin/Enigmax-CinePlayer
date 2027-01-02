@@ -371,12 +371,13 @@ int cine_choose(HWND owner,const wchar_t *heading,const wchar_t *subtitle,const 
     int width=(int)(1200*scale),height=(int)(840*scale);
     int x=mi.rcWork.left+(aw-width)/2,y=mi.rcWork.top+(ah-height)/2;
     RECT owner_rect;
-    if(d.owner && GetWindowRect(d.owner,&owner_rect) &&
+    if(d.owner && !IsIconic(d.owner) && GetWindowRect(d.owner,&owner_rect) &&
        owner_rect.right>owner_rect.left && owner_rect.bottom>owner_rect.top) {
-        width=owner_rect.right-owner_rect.left;
-        height=owner_rect.bottom-owner_rect.top;
-        x=owner_rect.left;
-        y=owner_rect.top;
+        RECT bounds=EqualRect(&owner_rect,&mi.rcMonitor)?mi.rcMonitor:mi.rcWork;
+        width=min(owner_rect.right-owner_rect.left,bounds.right-bounds.left);
+        height=min(owner_rect.bottom-owner_rect.top,bounds.bottom-bounds.top);
+        x=max(bounds.left,min(owner_rect.left,bounds.right-width));
+        y=max(bounds.top,min(owner_rect.top,bounds.bottom-height));
     }
     d.labels=labels;
     d.window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,labels[0],

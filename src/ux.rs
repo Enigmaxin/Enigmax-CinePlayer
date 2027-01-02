@@ -91,6 +91,21 @@ impl Default for Ux {
         }
     }
 }
+fn same_recent(a: &Value, b: &Value) -> bool {
+    a["path"] == b["path"]
+        || a["identity"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && b["identity"] == id)
+}
+fn merge_recent(rows: &mut Vec<Value>, row: &Value) {
+    if let Some(old) = rows.iter_mut().find(|r| same_recent(r, row)) {
+        if row["updated"].as_u64().unwrap_or(0) > old["updated"].as_u64().unwrap_or(0) {
+            *old = row.clone();
+        }
+    } else {
+        rows.push(row.clone());
+    }
+}
 fn same_mark(a: &Value, b: &Value) -> bool {
     a["key"] == b["key"]
         && a["playlist"] == b["playlist"]
@@ -121,14 +136,38 @@ impl Ux {
     pub(crate) fn cancel_queue_request(&mut self) {
         self.pending_queue = None;
     }
-    fn confirm_queue(&mut self, path: &str) {
+    // Keep the index of the exact occurrence being opened, even when two
+    // entries have the same path. A removal of that entry cancels confirmation.
+    fn edit_queue(&mut self, from: usize, to: Option<usize>) {
+        if from >= self.queue.len() || to.is_some_and(|i| i >= self.queue.len()) {
+            return;
+        }
+        let entry = self.queue.remove(from);
+        if let Some(i) = to {
+            self.queue.insert(i, entry);
+        }
+        self.pending_queue = self.pending_queue.take().and_then(|(i, path)| {
+            let next = if i == from {
+                to?
+            } else {
+                let shifted = i - usize::from(i > from);
+                shifted + usize::from(to.is_some_and(|dest| dest <= shifted))
+            };
+            Some((next, path))
+        });
+    }
+    fn confirm_queue(&mut self, path: &str, title: i32) {
         if let Some((i, expected)) = self.pending_queue.take()
             && self.queue.get(i) == Some(&expected)
-            && (Path::new(&expected) == Path::new(path)
-                || (Path::new(&expected)
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("index.bdmv"))
-                    && crate::disc_menu::source(Path::new(&expected)) == Path::new(path)))
+            && {
+                let input = Path::new(&expected);
+                let current = Path::new(path);
+                match crate::formats::playlist(input) {
+                    Ok(Some((root, id))) => root == current && id == title,
+                    Ok(None) => input == current || crate::disc_menu::source(input) == current,
+                    Err(_) => false,
+                }
+            }
         {
             self.queue.remove(i);
         }
@@ -187,15 +226,21 @@ fn write(
             .flatten()
             .filter(|r| valid_path(r))
         {
-            if !deleted.contains(&row)
-                && !rows.iter().any(|r| {
-                    if field == "recent" {
-                        r["path"] == row["path"]
-                    } else {
-                        same_mark(r, row)
-                    }
-                })
+            if deleted.contains(&row)
+                || (field == "recent"
+                    && deleted.iter().any(|r| {
+                        same_recent(r, row) && r["updated"].as_u64() >= row["updated"].as_u64()
+                    }))
             {
+                continue;
+            }
+            if field == "recent" {
+                merge_recent(&mut rows, row);
+            } else if let Some(old) = rows.iter_mut().find(|r| same_mark(r, row)) {
+                if row["updated"].as_u64().unwrap_or(0) > old["updated"].as_u64().unwrap_or(0) {
+                    *old = row.clone();
+                }
+            } else {
                 rows.push(row.clone());
             }
         }
@@ -262,6 +307,12 @@ impl Ux {
                 .cloned()
                 .collect();
         }
+        let recent = std::mem::take(&mut u.recent);
+        for row in recent {
+            merge_recent(&mut u.recent, &row);
+        }
+        u.recent
+            .sort_by_key(|r| std::cmp::Reverse(r["updated"].as_u64().unwrap_or(0)));
         u.saved_options.replace(u.options());
         u.original.replace([u.recent.clone(), u.marks.clone()]);
         u
@@ -356,7 +407,7 @@ pub fn home_geometry(w: i32, h: i32) -> Vec<(u32, cineplayer_core::control_layou
         .collect()
 }
 pub fn loaded(m: &Mpv, s: &mut State) -> Result<(), String> {
-    if !s.automatic || s.pending_load || s.source.is_empty() {
+    if !s.automatic || s.pending_load || player::loading(s) || s.source.is_empty() {
         return Ok(());
     }
     let key = (&s.source, s.generation);
@@ -366,17 +417,15 @@ pub fn loaded(m: &Mpv, s: &mut State) -> Result<(), String> {
     if m.get("video-params/w").is_none() && m.get("audio-out-params/samplerate").is_none() {
         return Ok(());
     }
-    s.ux.confirm_queue(&s.source);
+    s.ux.confirm_queue(&s.source, s.title);
     s.ux.recorded = Some((s.source.clone(), s.generation));
     s.ux.undo = None;
     if s.ux.private {
         return Ok(());
     }
-    s.ux.recent.retain(|r| r["path"] != s.source);
-    s.ux.recent.insert(
-        0,
-        json!({"path":s.source,"title":s.display_title.chars().take(128).collect::<String>(),"identity":s.current_key(),"updated":stamp()}),
-    );
+    let row = json!({"path":s.source,"title":s.display_title.chars().take(128).collect::<String>(),"identity":s.current_key(),"updated":stamp()});
+    s.ux.recent.retain(|r| !same_recent(r, &row));
+    s.ux.recent.insert(0, row);
     s.ux.recent.truncate(20);
     s.ux.save(&s.dir)
 }
@@ -433,7 +482,11 @@ pub fn navigation(root: &windows::Menu, s: &State) -> Result<(), String> {
         if s.disc.native && matches!(id, 8512 | 8513) {
             continue;
         }
-        nav.item(id, label, false)?;
+        if s.source.is_empty() && matches!(id, 8510..=8513) {
+            nav.label(label)?;
+        } else {
+            nav.item(id, label, false)?;
+        }
     }
     nav.item(8580, "Sesión privada", s.ux.private)?;
     root.submenu("Navegación", nav)
@@ -820,7 +873,7 @@ fn play_queued(m: &Mpv, s: &mut State, i: usize) -> Result<(), String> {
     Ok(())
 }
 pub fn queue_next(m: &Mpv, s: &mut State) -> Result<bool, String> {
-    if !s.ux.autoplay || s.ux.queue.is_empty() || s.disc.native {
+    if !s.ux.autoplay || s.ux.queue.is_empty() || s.disc.native || player::loading(s) {
         return Ok(false);
     }
     play_queued(m, s, 0)?;
@@ -930,7 +983,7 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
             }
             Ok(())
         }
-        8587 => m.command(&["script-message-to", "enigmax_controls", "watch-srt"]),
+        8587 => m.toggle_srt(&s.imports),
         8586 => tools(m, s),
         8501 => recent(m, s),
         8502 => player::resume_last(m, s),
@@ -938,8 +991,11 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
         8511 => m.command_async(&["revert-seek"], 0),
         8512 | 8513 => bookmarks(m, s, id == 8512),
         8506 => {
-            if let Some(previous) = s.ux.undo.take() {
-                previous.restore(m, s)?;
+            if let Some(previous) = s.ux.undo.take()
+                && let Err(error) = previous.restore(m, s)
+            {
+                s.ux.undo = Some(previous);
+                return Err(error);
             }
             Ok(())
         }
@@ -1024,20 +1080,10 @@ pub fn action(m: &Mpv, s: &mut State, id: u32) -> Result<(), String> {
                             } else {
                                 i + 1
                             };
-                            if j < s.ux.queue.len() {
-                                s.ux.pending_queue = None;
-                                s.ux.queue.swap(i, j);
-                            }
+                            s.ux.edit_queue(i, Some(j));
                         }
-                        101 => {
-                            s.ux.pending_queue = None;
-                            let row = s.ux.queue.remove(i);
-                            s.ux.queue.insert(0, row)
-                        }
-                        _ => {
-                            s.ux.pending_queue = None;
-                            s.ux.queue.remove(i);
-                        }
+                        101 => s.ux.edit_queue(i, Some(0)),
+                        _ => s.ux.edit_queue(i, None),
                     }
                 }
             } else if id != 0 {
@@ -1338,6 +1384,28 @@ mod tests {
         }
     }
     #[test]
+    fn recent_identity_survives_case_change_stale_writes_and_deletion() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = Ux::default();
+        let mut b = Ux::default();
+        a.recent
+            .push(json!({"path":"Demo.mkv","title":"new","identity":"demo|12|23","updated":200}));
+        b.recent
+            .push(json!({"path":"DEMO.MKV","title":"old","identity":"demo|12|23","updated":100}));
+        a.save(d.path()).unwrap();
+        b.save(d.path()).unwrap();
+        let mut check = Ux::load(d.path());
+        assert_eq!(check.recent, a.recent);
+        check.recent.clear();
+        check.persist(d.path(), Some(0)).unwrap();
+        b.save(d.path()).unwrap();
+        assert!(Ux::load(d.path()).recent.is_empty());
+        assert!(!same_recent(
+            &json!({"path":"X","identity":"X|1"}),
+            &json!({"path":"x","identity":"x|2"})
+        ));
+    }
+    #[test]
     fn deleted_rows_stay_deleted_when_another_instance_saves_settings() {
         let d = tempfile::tempdir().unwrap();
         let mut u = Ux::default();
@@ -1423,26 +1491,70 @@ mod tests {
         }
     }
     #[test]
+    fn complementary_queue_accepts_disc_aliases() {
+        for (input, root) in [
+            (r"D:\Film\BDMV\PLAYLIST\00007.mpls", r"D:\Film"),
+            (r"D:\Film\VIDEO_TS\VIDEO_TS.IFO", r"D:\Film\VIDEO_TS"),
+        ] {
+            let mut u = Ux {
+                queue: vec![input.into()],
+                pending_queue: Some((0, input.into())),
+                ..Default::default()
+            };
+            if input.ends_with(".mpls") {
+                u.confirm_queue(root, 8);
+                assert_eq!(u.queue.len(), 1);
+                u.pending_queue = Some((0, input.into()));
+            }
+            u.confirm_queue(root, 7);
+            assert!(u.queue.is_empty(), "{input}");
+        }
+    }
+    #[test]
+    fn complementary_reorder_or_delete_pending_duplicate() {
+        for pending in 0..5 {
+            for from in 0..5 {
+                for to in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+                    let mut u = Ux {
+                        queue: vec!["film".into(); 5],
+                        pending_queue: Some((pending, "film".into())),
+                        ..Default::default()
+                    };
+                    let mut order = vec![0, 1, 2, 3, 4];
+                    let item = order.remove(from);
+                    if let Some(i) = to {
+                        order.insert(i, item);
+                    }
+                    u.edit_queue(from, to);
+                    let pos = order.iter().position(|v| *v == pending);
+                    assert_eq!(u.pending_queue.as_ref().map(|x| x.0), pos);
+                    u.confirm_queue("film", -1);
+                    assert_eq!(u.queue.len(), order.len() - usize::from(pos.is_some()));
+                }
+            }
+        }
+    }
+    #[test]
     fn queue_consumes_only_confirmed_item() {
         let mut u = Ux {
             queue: vec!["A".into(), "B".into()],
             pending_queue: Some((1, "B".into())),
             ..Default::default()
         };
-        u.confirm_queue("A");
+        u.confirm_queue("A", -1);
         assert_eq!(u.queue.len(), 2);
         u.pending_queue = Some((1, "B".into()));
-        u.confirm_queue("B");
+        u.confirm_queue("B", -1);
         assert_eq!(u.queue, ["A"]);
         let mixed = "E:/3D/film.mkv".to_owned();
         u.queue.push(mixed.clone());
         u.pending_queue = Some((1, mixed));
-        u.confirm_queue(r"E:\3D\film.mkv");
+        u.confirm_queue(r"E:\3D\film.mkv", -1);
         assert_eq!(u.queue, ["A"]);
         let index = r"E:\Film\BDMV\index.bdmv".to_string();
         u.queue.push(index.clone());
         u.pending_queue = Some((1, index));
-        u.confirm_queue(r"E:\Film");
+        u.confirm_queue(r"E:\Film", -1);
         assert_eq!(u.queue, ["A"]);
     }
     #[test]
@@ -1739,6 +1851,14 @@ mod tests {
             .into_owned();
         s.ux.queue = vec![missing.clone(), good.clone()];
         s.ux.autoplay = true;
+        // An EOF from the old player must not supersede a manual open.
+        player::open_media(&m, &mut s, &good).unwrap();
+        assert!(player::loading(&s));
+        assert!(
+            !queue_next(&m, &mut s).unwrap(),
+            "old EOF replaced user request"
+        );
+        player::cancel_opening(&m, &mut s).unwrap();
         assert!(queue_next(&m, &mut s).unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {

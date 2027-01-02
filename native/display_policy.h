@@ -51,13 +51,21 @@ int cine_display_identity(uintptr_t hwnd,WCHAR *out,int cap) {
 void *cine_display_create(void) { return calloc(1,sizeof(CineDisplay)); }
 static int cine_display_restore(CineDisplay *d) {
     int result=0;
-    if(d->changed){
+    /* Retry once while still holding the reservation. Always recheck
+       ownership of the current mode before sending another driver request. */
+    for(int attempt=0;d->changed && attempt<2;attempt++){
+        if(attempt)Sleep(80);
         DEVMODEW current;ZeroMemory(&current,sizeof(current));current.dmSize=sizeof(current);
-        /* Do not overwrite a mode the user or another application changed. */
-        if(EnumDisplaySettingsExW(d->device,ENUM_CURRENT_SETTINGS,&current,0) && cine_same_mode(&current,&d->applied) && cine_rate_matches(cine_display_hz(d->device),d->applied_hz)) {
-            if(ChangeDisplaySettingsExW(d->device,&d->original,NULL,0,NULL)!=DISP_CHANGE_SUCCESSFUL ||
-               !cine_rate_matches(cine_display_hz(d->device),d->original_hz))result=-5;
+        if(!EnumDisplaySettingsExW(d->device,ENUM_CURRENT_SETTINGS,&current,0)){result=-5;continue;}
+        double hz=cine_display_hz(d->device);
+        if(!(hz>0)){result=-5;continue;}
+        if(!cine_same_mode(&current,&d->applied)||!cine_rate_matches(hz,d->applied_hz)){
+            result=0;
+            break;
         }
+        if(ChangeDisplaySettingsExW(d->device,&d->original,NULL,0,NULL)==DISP_CHANGE_SUCCESSFUL &&
+           cine_rate_matches(cine_display_hz(d->device),d->original_hz)){result=0;break;}
+        result=-5;
     }
     d->changed=0;
     if(d->token){ReleaseMutex(d->token);CloseHandle(d->token);d->token=NULL;}

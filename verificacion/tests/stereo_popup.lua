@@ -12,11 +12,12 @@ local function on_state(_,value)
     last=value
     local plan=cfg.plan or {}
     local wanted=cfg.sequence and cfg.sequence[cfg.step or 1] or plan[state.depth]
+    local sequence, step = cfg, cfg.step or 1
     local gesture
     if type(wanted)=='table' then gesture=wanted[2];wanted=wanted[1] end
     if not wanted and not cfg.close_button then return end
     mp.add_timeout(cfg.delay or 0.08,function()
-        if not cfg or last~=value then return end
+        if cfg~=sequence or last~=value or (cfg.step or 1)~=step then return end
         local w,h=mp.get_osd_size()
         if w~=state.w or h~=state.h then
             mp.commandv('script-message-to',state.client,'popup-input','move',table.concat({w,h,0,0,0,30,50,1,0,0},'|'))

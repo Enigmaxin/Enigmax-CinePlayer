@@ -14,6 +14,7 @@ mp.add_periodic_timer(5,function()
 end)
 local large_controls=false
 local xr_controls=false
+local authored=false
 local projection = 'mono'
 local cursor_enabled = true
 local last_cursor
@@ -122,8 +123,10 @@ local outside_since, mouse_suppressed
 local previous = ''
 local timer
 local zoom_drag, grab=false,nil
+local hover_x,hover_y,hover_valid
 local single_click
 local function cancel_click()
+    hover_valid=nil
     grab=nil
     if single_click then single_click:kill();single_click=nil end
 end
@@ -183,11 +186,11 @@ local function panel_areas(w,h)
         local size=floor(lw/(large_controls and 30 or 34))
         local span=floor(lw*55/100)
         local left=floor((lw-span)/2)
-        local base=floor(lh*64/100)+2*size
+        local top=math.max(0,math.min(floor(lh*(authored and 64 or 78)/100)-2*size,floor(lh*92/100)-4*size))
         local function shelf(x,y,ew,eh)
             -- Match Viewport.projected_rect, including odd-sized eyes.
             local px=x+floor(left*ew/lw+0.5)
-            local py=y+floor((base-4*size)*eh/lh+0.5)
+            local py=y+floor(top*eh/lh+0.5)
             return {px,py,px+math.max(1,floor(span*ew/lw+0.5)),
                           py+math.max(1,floor(4*size*eh/lh+0.5))}
         end
@@ -316,6 +319,7 @@ mp.observe_property('user-data/enigmax-zoom-drag','native',function(_,v)
     local enabled=v=='yes' or v==true
     if enabled~=zoom_drag then
         zoom_drag=enabled
+        hover_valid=nil
         grab=nil
         mp.disable_key_bindings('enigmax_show')
         areas()
@@ -325,13 +329,34 @@ local function image_down()
     if not zoom_drag or popup_open or disc_menu() or choosing() or over_controls()
        or mp.get_property_bool('idle-active',true) then return end
     local x,y=mp.get_mouse_pos()
-    if x and y then grab={x=x,y=y,t=-1};areas() end
+    if x and y then
+        grab={x=x,y=y,t=-1}
+        if hover_valid then
+            grab.from_x,grab.from_y=hover_x,hover_y
+        end
+        hover_valid=nil
+        areas()
+    end
 end
 local function image_move(flush)
-    if not grab then return end
+    if not grab then
+        if zoom_drag and not flush then
+            hover_x,hover_y=mp.get_mouse_pos()
+            hover_valid=true
+        end
+        return
+    end
     local x,y=mp.get_mouse_pos()
     local w,h=mp.get_osd_size()
     if not x or not y or not w or not h or w<=0 or h<=0 then return end
+    -- mpv may already report the destination on button-down. Only a
+    -- subsequent motion event can confirm that a move was queued.
+    if not flush and grab.from_x and grab.from_y then
+        if x==grab.x and y==grab.y then
+            grab.x,grab.y=grab.from_x,grab.from_y
+        end
+        grab.from_x,grab.from_y=nil,nil
+    end
     local dx,dy=x-grab.x,y-grab.y
     local now=mp.get_time()
     if not grab.active and dx*dx+dy*dy<25 then return end
@@ -353,7 +378,11 @@ local function image_up()
         local moved=grab.active
         grab=nil
         areas()
-        if moved then return end
+        if not moved then screen_click() end
+        -- A second press at the same spot need not generate another hover.
+        hover_x,hover_y=mp.get_mouse_pos()
+        hover_valid=true
+        return
     elseif zoom_drag and not (disc_menu() or choosing() or mp.get_property_bool('idle-active',true)) then
         return
     end
@@ -369,7 +398,7 @@ mp.set_key_bindings({
         if not mouse_suppressed or over_controls() or dragging then show() end
         if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end
     end},
-    {'mouse_leave',function() if grab then grab=nil;areas() end;cursor_time=-10;cursor_remove();if popup_open then return end;if dragging then input('cancel') end;if not pinned then hide() end end},
+    {'mouse_leave',function() hover_valid=nil;if grab then grab=nil;areas() end;cursor_time=-10;cursor_remove();if popup_open then return end;if dragging then input('cancel') end;if not pinned then hide() end end},
     {'wheel_up',function() input('wheelup') end},
     {'wheel_down',function() input('wheeldown') end},
 },'enigmax_show','force')
@@ -393,6 +422,7 @@ mp.observe_property('user-data/enigmax-disc-session','native',function(_,value)
     update_disc_bindings()
 end)
 local function control_move()
+    hover_valid=nil
     cursor_draw(true);if not mouse_suppressed or over_controls() or dragging then show() end
     if dragging and mp.get_time()-last_move>0.05 then last_move=mp.get_time();input('move') end
 end
@@ -405,9 +435,9 @@ for _,name in ipairs({'enigmax_bottom','enigmax_top'}) do
         {'wheel_down',function() input('wheeldown') end},
     },name,'force')
 end
-mp.register_script_message('configure',function(mode)
+mp.register_script_message('configure',function(mode,captions)
     if mode~='mono' and mode~='anaglyph' and mode~='sbs' and mode~='ou' and mode~='framepack' then return end
-    projection=mode;previous='';areas();paint(true)
+    authored=captions=='yes';projection=mode;previous='';areas();paint(true)
     cursor_draw(false)
 end)
 mp.register_script_message('show',function()
@@ -459,6 +489,10 @@ local popup_keys={
     {'ESC',function()modal_input('close')end},
     {'Ctrl+3',function()modal_input('close')end},
     {'q',function()modal_input('close')end},
+    {'HOME',function()modal_input('home')end},
+    {'END',function()modal_input('end')end},
+    {'PGUP',function()modal_input('pageup')end},
+    {'PGDWN',function()modal_input('pagedown')end},
     {'UP',function()modal_input('previous')end},
     {'DOWN',function()modal_input('next')end},
     {'LEFT',function()modal_input('left')end},
@@ -481,7 +515,7 @@ mp.register_script_message('stereo-popup',function(client)
     if modal_target then timer:kill();areas();modal_input('resize')
     else mp.disable_key_bindings('enigmax_popup');areas();if visible then timer:resume();paint(true)end end
 end)
-mp.observe_property('osd-dimensions','native',function() previous='';areas();if modal_target then modal_input('resize')end;paint(true);if mp.get_property_bool('idle-active',true) then mp.commandv('script-message-to',target,'idle-draw')end end)
+mp.observe_property('osd-dimensions','native',function() hover_valid=nil;previous='';areas();if modal_target then modal_input('resize')end;paint(true);if mp.get_property_bool('idle-active',true) then mp.commandv('script-message-to',target,'idle-draw')end end)
 mp.observe_property('volume','number',function(_,value)
     if type(value)~='number' then return end
     if last_volume~=nil and value~=last_volume then
@@ -589,30 +623,3 @@ mp.set_key_bindings({{'Ctrl+v',function()
     if first then mp.set_property_number('sid',first) end
 end}},'enigmax_sub_toggle','force')
 mp.enable_key_bindings('enigmax_sub_toggle','allow-hide-cursor')
-
--- Opt in per external SRT. A changed file must be stable for two samples.
-local watcher
-local function stop_watch()
-    if watcher then watcher:kill();watcher=nil;mp.set_property('user-data/enigmax-watch-srt','no') end
-end
-mp.register_event('end-file',stop_watch)
-mp.register_script_message('watch-srt',function()
-    if watcher then stop_watch();return end
-    local path=mp.get_property('current-tracks/sub/external-filename','')
-    local id=mp.get_property_number('sid')
-    if not id or not path:lower():match('%.srt$') or path:find('://',1,true) then return end
-    local function stamp()
-        local st=utils.file_info(path)
-        if st and st.is_file and st.size>0 then return tostring(st.mtime)..'/'..tostring(st.size) end
-    end
-    local previous,candidate=stamp(),nil
-    watcher=mp.add_periodic_timer(1,function()
-        if path~=mp.get_property('current-tracks/sub/external-filename','') or id~=mp.get_property_number('sid') then stop_watch();return end
-        local current=stamp()
-        if current and current~=previous and current==candidate then
-            previous=current;mp.commandv('sub-reload',tostring(id))
-        end
-        candidate=current
-    end)
-    mp.set_property('user-data/enigmax-watch-srt','yes')
-end)

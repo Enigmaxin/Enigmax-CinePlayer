@@ -1,12 +1,14 @@
-# Compilar Enigmax CinePlayer 1.2.1
+# Compilar Enigmax CinePlayer 1.4.0
 
-El repositorio contiene el programa y puente MVC/UDF. Los dos ZIP adicionales de FUENTES.md contienen las instantáneas y dependencias del motor, sus recetas y las fuentes Cargo. No contienen películas ni ajustes personales.
+El repositorio contiene el programa y puente MVC/UDF. Los tres ZIP de FUENTES.md contienen las instantáneas y dependencias del motor, sus recetas y las fuentes Cargo. No contienen películas ni ajustes personales.
 
 ## Windows x64
 
+Para las ampliaciones de 1.4.0, consulta primero FUENTES.md. Compila libdvdread con native/build-dvd.sh y los códecs con native/build-extra-codecs.sh antes del motor. El archivo de fuentes contiene los nuevos paquetes en fuentes/extra.
+
 Rust GNU, GCC/make/windres y Windows 11. build.ps1 verifica formato, Clippy y pruebas antes de copiar el EXE. El conjunto probado usa Rust 1.99.1, w64devkit 2.10.1 y MSYS2 UCRT64/GCC 16.2.0. ToolsPath admite cargo/bin, rustup y w64devkit/bin, o herramientas ya presentes en PATH.
 
-1. Extraer ambos ZIP de fuentes en una carpeta. fuentes/EnigmaxCinePlayer es el proyecto; fuentes/mpv y fuentes/ffmpeg son exportaciones de las revisiones fijadas. dependency-sources/ contiene las fuentes MSYS2 y los metadatos BUILDINFO/PKGINFO/PKGBUILD/SRCINFO.
+1. Extraer los tres ZIP de fuentes en una carpeta. fuentes/EnigmaxCinePlayer es el proyecto; fuentes/mpv y fuentes/ffmpeg son exportaciones de las revisiones fijadas. dependency-sources/ contiene las fuentes MSYS2 y los metadatos BUILDINFO/PKGINFO/PKGBUILD/SRCINFO.
 2. Preparar MSYS2 UCRT64. El archivo fuentes/msys2-packages.lock registra el entorno instalado, que incluye herramientas y un superconjunto de bibliotecas. Para reconstruir una dependencia, extraer su .src.tar.zst y usar su PKGBUILD con makepkg-mingw en UCRT64, respetando las versiones/recetas registradas. Algunos paquetes originales de Rust obtienen crates durante prepare(); sus fuentes están también en fuentes/cargo-vendor. No se afirma reproducibilidad bit a bit ni se requiere usar todos los paquetes del entorno para ejecutar.
 3. En bash UCRT64: bash fuentes/EnigmaxCinePlayer/native/build-engine.sh fuentes engine-build 4. El script comprueba revisiones, compila FFmpeg y luego libmpv; no reemplaza el reproductor. Si se usa Git en lugar de las instantáneas, clonar y seleccionar exactamente las revisiones de FUENTES.md.
 4. En PowerShell, compilar el puente: ./build-native.ps1 -ToolsPath C:/herramientas -FfmpegDirectory C:/engine-build/prefix -RuntimeDirectory C:/bridge. native/stage-engine.py resuelve las importaciones PE desde prefix/bin y MSYS2/ucrt64/bin, excluye Windows y recoge avisos/licencias. Ejecutarlo con --help para los parámetros. Colocar libmpv-2.dll en la raíz del proyecto y las otras DLL en runtime/.

@@ -11,7 +11,7 @@ pub const LANGUAGES: [(&str, &str); 9] = [
     ("de", "Deutsch"),
     ("it", "Italiano"),
 ];
-pub const FIRST_ID: u32 = 7200;
+pub const FIRST_ID: u32 = 7300;
 pub const LAST_ID: u32 = FIRST_ID + LANGUAGES.len() as u32 - 1;
 
 #[cfg(not(test))]
@@ -141,6 +141,22 @@ mod tests {
         assert!(catalog().values().flatten().all(|v| !v.trim().is_empty()));
         for index in 0..LANGUAGES.len() {
             set(index);
+            let text = crate::about_text("libmpv-test", "ffmpeg-test");
+            for needle in [
+                "https://github.com/Enigmaxin/Enigmax-CinePlayer",
+                "✉ enigmaxcineplayer@gmail.com",
+                "libmpv-test",
+                "ffmpeg-test",
+                "(x64)",
+            ] {
+                assert_eq!(text.matches(needle).count(), 1);
+            }
+            assert!(text.to_lowercase().contains("freeware"));
+            assert_eq!(text.contains("¿Se te ocurre"), index == 1);
+            assert_eq!(
+                text.contains("Reproductor multimedia para Windows (x64)"),
+                index == 1
+            );
             assert_ne!(tr("Configuración"), "");
             assert!(tr("Abrir vídeo…\tCtrl+O").ends_with("\tCtrl+O"));
             assert!(tr("Posición: 95 %").ends_with(": 95 %"));

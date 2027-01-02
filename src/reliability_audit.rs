@@ -52,7 +52,14 @@ fn failed_async_iso_keeps_current_session_and_latest_request_wins() {
     let original = fixture("pistas-qa.mkv");
     load(&m, &mut s, &original, None).unwrap();
     pump(&mut m, &mut s, |m, s| {
-        !s.pending_load && m.get("video-params/w").is_some()
+        // libmpv fills codec-profile asynchronously after FILE_LOADED.
+        // Wait for this fixture's two active decoders before snapshotting the
+        // entire list. Still compare all metadata, ordering and selections.
+        !s.pending_load
+            && m.get("video-params/w").is_some()
+            && m.get("current-tracks/video/codec-profile").as_deref()
+                == Some("Constrained Baseline")
+            && m.get("current-tracks/audio/codec-profile").as_deref() == Some("LC")
     });
     let source = s.source.clone();
     let generation = s.generation;
@@ -64,6 +71,11 @@ fn failed_async_iso_keeps_current_session_and_latest_request_wins() {
     load(&m, &mut s, bad.to_str().unwrap(), None).unwrap();
     assert!(now.elapsed() < Duration::from_secs(1));
     assert!(loading(&s));
+    assert!(
+        s.opening
+            .as_ref()
+            .is_some_and(|task| task.kind == mvc::Kind::Validate)
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     let error = loop {
         m.wait(0.01);
@@ -296,9 +308,11 @@ fn update_shutdown_closes_an_open_player_menu() {
         !s.pending_load && m.get("video-params/w").is_some()
     });
     let signal = m.shutdown_signal();
+    let ready = _dir.path().join("ready");
+    std::fs::write(&ready, b"verified").unwrap();
     let worker = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
-        signal.request();
+        signal.request_update(ready);
     });
     let start = Instant::now();
     assert_eq!(
@@ -359,4 +373,182 @@ fn async_iso_mvc_replace_and_quit_are_bounded() {
     drop(s);
     drop(m);
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn canceled_update_cannot_close_a_session_after_modal_dialog() {
+    let (m, _s, dir) = setup();
+    let ready = dir.path().join("ready");
+    std::fs::write(&ready, b"verified").unwrap();
+    m.shutdown_signal().request_update(ready.clone());
+    std::fs::remove_file(&ready).unwrap();
+    assert!(!m.shutdown_requested());
+    std::fs::write(&ready, b"verified").unwrap();
+    assert!(!m.shutdown_requested());
+    m.shutdown_signal().request_update(ready);
+    assert!(m.shutdown_requested());
+}
+#[test]
+fn mixed_playlist_is_detected_even_when_first_clip_is_flat() {
+    let (m, _s, dir) = setup();
+    let bd = dir.path().join("BDMV");
+    std::fs::create_dir_all(bd.join("PLAYLIST")).unwrap();
+    std::fs::create_dir_all(bd.join("STREAM/SSIF")).unwrap();
+    let mut data = vec![0u8; 42];
+    data[..8].copy_from_slice(b"MPLS0300");
+    data[11] = 32;
+    data[39] = 2;
+    for name in ["00001", "00002"] {
+        let mut item = [0u8; 22];
+        item[1] = 20;
+        item[2..7].copy_from_slice(name.as_bytes());
+        item[18..22].copy_from_slice(&450000u32.to_be_bytes());
+        data.extend(item);
+        std::fs::write(bd.join(format!("STREAM/{name}.m2ts")), b"base").unwrap();
+    }
+    std::fs::write(bd.join("PLAYLIST/00001.mpls"), data).unwrap();
+    for (name, expected) in [("", 0), ("00002", 2), ("00001", 1)] {
+        if !name.is_empty() {
+            std::fs::write(bd.join(format!("STREAM/SSIF/{name}.ssif")), b"dependent").unwrap();
+        }
+        let list = m
+            .mvc()
+            .unwrap()
+            .titles(dir.path().to_str().unwrap())
+            .unwrap();
+        assert_eq!(list[0].stereo, expected);
+    }
+}
+
+#[test]
+fn complementary_cancel_pending_resume_keeps_previous_clock() {
+    use cineplayer_core::history::{History, Position};
+    let (m, mut s, dir) = setup();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let path = dir.path().join("bad.iso");
+    std::fs::write(&path, b"not a disc").unwrap();
+    std::fs::write(
+        config.join("last-video.json"),
+        serde_json::json!({"path":path}).to_string(),
+    )
+    .unwrap();
+    let mut history = History::default();
+    history.remember(
+        History::identity(&path).unwrap(),
+        Position {
+            title: 7,
+            seconds: 55.5,
+            duration: 200.,
+        },
+        now_stamp(),
+    );
+    std::fs::write(config.join("resume.json"), history.encode()).unwrap();
+    s.source = fixture("pistas-qa.mkv");
+    s.resume = Some("15.25".into());
+    s.history_asked = false;
+    resume_last(&m, &mut s).unwrap();
+    assert_eq!(
+        s.opening.as_ref().unwrap().saved_resume.as_deref(),
+        Some("55.5")
+    );
+    cancel_opening(&m, &mut s).unwrap();
+    assert_eq!(s.resume.as_deref(), Some("15.25"));
+    assert!(!s.history_asked);
+}
+
+#[test]
+fn complementary_audio_filter_survives_file_change() {
+    let (mut m, mut s, _dir) = setup();
+    for name in ["pistas-qa.mkv", "title-qa.mkv", "pistas-qa.mkv"] {
+        load(&m, &mut s, &fixture(name), None).unwrap();
+        pump(&mut m, &mut s, |m, s| {
+            !s.pending_load && m.get("video-params/w").is_some()
+        });
+        s.features.loaded();
+        s.features.prefs.audio_mode = 1;
+        s.features.apply(&m, 0).unwrap();
+        assert_eq!(m.get("af").unwrap().matches("enigmax-night").count(), 1);
+    }
+}
+
+#[test]
+fn complementary_cancel_startup_releases_pause_and_invalid_seek() {
+    let (m, mut s, dir) = setup();
+    let path = dir.path().join("bad.iso");
+    std::fs::write(&path, b"not a disc").unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("last-video.json"),
+        serde_json::json!({"path":path}).to_string(),
+    )
+    .unwrap();
+    assert!(s.begin_startup(&m).unwrap());
+    cancel_opening(&m, &mut s).unwrap();
+    assert!(!s.startup_choice);
+    assert_eq!(m.get("pause").as_deref(), Some("no"));
+    for v in ["nan", "-1", "bad"] {
+        s.resume = Some(v.into());
+        s.resume_requested = true;
+        s.resume_started = Some(Instant::now());
+        s.restore_position(&m).unwrap();
+        assert!(s.resume.is_none() && !s.resume_requested && s.resume_started.is_none());
+    }
+}
+
+#[test]
+fn complementary_switch_back_while_mvc_is_loading() {
+    let (mut m, mut s, _dir) = setup();
+    load(&m, &mut s, &fixture("pistas-qa.mkv"), None).unwrap();
+    pump(&mut m, &mut s, |m, s| {
+        !s.pending_load && m.get("video-params/w").is_some()
+    });
+    s.prefs.layout = Layout::Mvc;
+    s.prefs.output = Output::Left;
+    s.prefs.swap = false;
+    s.applied = None;
+    apply(&m, &mut s).unwrap();
+    let generation = s.generation;
+    action(&m, &mut s, 1200).unwrap();
+    assert!(loading(&s));
+    action(&m, &mut s, 1210).unwrap();
+    assert!(!loading(&s), "stale MVC preparation");
+    assert_eq!(s.generation, generation);
+    assert!(s.prepared_stream.is_none() && !s.pending_load);
+}
+#[test]
+fn complementary_swap_cancel_restores_eye() {
+    let (mut m, mut s, _dir) = setup();
+    load(&m, &mut s, &fixture("pistas-qa.mkv"), None).unwrap();
+    pump(&mut m, &mut s, |m, s| {
+        !s.pending_load && m.get("video-params/w").is_some()
+    });
+    s.prefs.layout = Layout::Mvc;
+    s.prefs.output = Output::Left;
+    s.prefs.swap = false;
+    s.applied = None;
+    apply(&m, &mut s).unwrap();
+    action(&m, &mut s, 1024).unwrap();
+    assert!(loading(&s));
+    cancel_opening(&m, &mut s).unwrap();
+    assert!(!s.prefs.swap, "canceled swap survived");
+}
+#[test]
+fn complementary_replace_startup_then_cancel() {
+    let (m, mut s, dir) = setup();
+    let path = dir.path().join("bad.iso");
+    std::fs::write(&path, b"not a disc").unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("last-video.json"),
+        serde_json::json!({"path":path}).to_string(),
+    )
+    .unwrap();
+    assert!(s.begin_startup(&m).unwrap());
+    open_media(&m, &mut s, &fixture("pistas-qa.mkv")).unwrap();
+    cancel_opening(&m, &mut s).unwrap();
+    assert!(!s.startup_choice, "stale startup");
+    assert_eq!(m.get("pause").as_deref(), Some("no"));
 }

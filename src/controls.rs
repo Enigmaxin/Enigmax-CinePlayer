@@ -84,9 +84,27 @@ enum LineStyle {
     Title,
 }
 impl Canvas {
+    pub(crate) fn text_width(&self, text: &str) -> i32 {
+        let data = text.encode_utf16().collect::<Vec<_>>();
+        let mut size = [0; 2];
+        unsafe {
+            GetTextExtentPoint32W(self.dc, data.as_ptr(), data.len() as i32, &mut size);
+        }
+        size[0]
+    }
+    pub(crate) fn ice_text(&self, area: Rect, text: &str) {
+        let old = unsafe { SetTextColor(self.dc, 0x00ffda95) };
+        self.draw_line(area, text, 0, LineStyle::Label);
+        unsafe {
+            SetTextColor(self.dc, old);
+        }
+    }
     pub(crate) fn secondary_text(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
+        self.literal_secondary_text(x, y, w, h, &crate::i18n::tr(text));
+    }
+    pub(crate) fn literal_secondary_text(&self, x: i32, y: i32, w: i32, h: i32, text: &str) {
         let old = unsafe { SetTextColor(self.dc, 0x00efd2b1) };
-        self.text_clipped(x, y, w, h, text);
+        self.literal_text_clipped(x, y, w, h, text);
         unsafe {
             SetTextColor(self.dc, old);
         }
@@ -264,12 +282,10 @@ impl Canvas {
         self.draw_line(Rect { x, y, w, h }, text, 0, LineStyle::Label);
     }
     pub(crate) fn menu_label(&self, x: i32, y: i32, w: i32, h: i32, text: &str) -> bool {
-        self.draw_line(
-            Rect { x, y, w, h },
-            &crate::i18n::tr(text),
-            0,
-            LineStyle::Menu,
-        )
+        self.literal_menu_label(x, y, w, h, &crate::i18n::tr(text))
+    }
+    pub(crate) fn literal_menu_label(&self, x: i32, y: i32, w: i32, h: i32, text: &str) -> bool {
+        self.draw_line(Rect { x, y, w, h }, text, 0, LineStyle::Menu)
     }
     fn draw_line(&self, area: Rect, text: &str, alignment: u32, style: LineStyle) -> bool {
         if area.w <= 0 || area.h <= 0 || text.is_empty() {
@@ -490,8 +506,10 @@ pub struct Controls {
     remaining: bool,
     drag_origin: Option<(f64, f64)>,
     disc: bool,
+    dvd: bool,
     large: bool,
     xr: bool,
+    authored_captions: bool,
 }
 impl Controls {
     fn upload_pair(m: &Mpv, first: usize, planes: &[control_layout::Plane]) -> Result<(), String> {
@@ -953,7 +971,9 @@ impl Controls {
         self.config.clear();
     }
     pub fn sync(&mut self, m: &Mpv, s: &State) -> Result<(), String> {
-        if self.large != s.ux.large || self.xr != s.ux.xr {
+        let authored = s.ux.xr && s.features.authored_captions();
+        if self.large != s.ux.large || self.xr != s.ux.xr || self.authored_captions != authored {
+            self.authored_captions = authored;
             self.xr = s.ux.xr;
             self.clearance = None;
             self.cancel_gesture();
@@ -962,6 +982,7 @@ impl Controls {
             self.last.clear();
         }
         let disc = s.disc.worker && s.disc.native;
+        self.dvd = s.disc.dvd_session;
         if self.disc != disc {
             self.disc = disc;
             self.cancel_gesture();
@@ -1052,7 +1073,7 @@ impl Controls {
         }
         self.glasses = s.prefs.glasses;
         let config = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{authored}",
             self.mode.code(),
             self.glasses as u8,
             crate::i18n::current()
@@ -1063,6 +1084,7 @@ impl Controls {
                 "enigmax_controls",
                 "configure",
                 self.mode.code(),
+                if authored { "yes" } else { "no" },
             ])?;
             self.config = config;
             m.set("user-data/enigmax-projection", self.mode.code())?;
@@ -1089,6 +1111,7 @@ impl Controls {
         Ok(())
     }
     fn adapt(&self, l: &mut Layout) {
+        l.authored_captions = self.authored_captions;
         if self.timeline.is_none() {
             return;
         }
@@ -1393,9 +1416,9 @@ impl Controls {
                 Button::Back | Button::Forward => c.centered(
                     *r,
                     if *button == Button::Back {
-                        "↶10"
+                        "−10"
                     } else {
-                        "10↷"
+                        "+10"
                     },
                 ),
                 Button::DiscMenu => {
@@ -1416,7 +1439,7 @@ impl Controls {
                             [122, 66, 21, 255]
                         },
                     );
-                    c.centered(*r, "BD");
+                    c.centered(*r, if self.dvd { "DVD" } else { "BD" });
                 }
                 Button::Stereo => c.centered(
                     *r,
@@ -2220,7 +2243,7 @@ mod tests {
                 if w == 3840 {
                     assert_eq!(eye.width, 1056);
                     assert_eq!(eye.x, 432);
-                    assert_eq!(eye.y + eye.height / 2, 691);
+                    assert_eq!(eye.y + eye.height / 2, 842);
                 }
                 assert!(eye.pixels.iter().any(|b| *b != 0));
                 assert!(

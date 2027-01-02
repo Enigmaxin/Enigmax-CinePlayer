@@ -16,6 +16,7 @@ pub struct Slider {
 pub struct Entry {
     pub id: u32,
     pub label: String,
+    pub literal: bool,
     pub checked: bool,
     pub enabled: bool,
     pub emphasized: bool,
@@ -30,6 +31,7 @@ impl Entry {
         Self {
             id,
             label,
+            literal: false,
             checked: false,
             enabled: true,
             emphasized: false,
@@ -99,6 +101,56 @@ struct Page {
     offset: usize,
 }
 impl Page {
+    fn navigate(&mut self, kind: &str, visible: usize) {
+        let n = self.items.len();
+        let limit = n.saturating_sub(visible);
+        let reverse = matches!(kind, "previous" | "pageup" | "end");
+        let previous = self.selected;
+        if !matches!(kind, "previous" | "next") {
+            self.offset = match kind {
+                "home" => 0,
+                "end" => limit,
+                "pageup" => self.offset.saturating_sub(visible),
+                _ => (self.offset + visible).min(limit),
+            };
+            self.selected = None;
+        }
+        let range = self.offset..(self.offset + visible).min(n);
+        let enabled = |i: &usize| self.items[*i].enabled;
+        let found = if let Some(current) = self.selected.filter(|i| *i < n) {
+            (1..=n)
+                .map(|d| {
+                    if reverse {
+                        (current + n - d) % n
+                    } else {
+                        (current + d) % n
+                    }
+                })
+                .find(enabled)
+        } else if reverse {
+            range.rev().find(enabled)
+        } else {
+            range.into_iter().find(enabled)
+        };
+        // The last and first pages may overlap the current one. Never move
+        // backwards on Page Down or forwards on Page Up.
+        let found = match (kind, previous, found) {
+            ("pagedown", Some(old), Some(i)) if i <= old => {
+                (i..(self.offset + visible).min(n)).rev().find(enabled)
+            }
+            ("pageup", Some(old), Some(i)) if i >= old => (self.offset..=i).find(enabled),
+            _ => found,
+        };
+        self.selected = found;
+        if let Some(i) = found {
+            self.offset = self.offset.min(i).max((i + 1).saturating_sub(visible));
+        } else if kind == "previous" {
+            self.offset = self.offset.saturating_sub(1);
+        } else if kind == "next" {
+            self.offset = (self.offset + 1).min(limit);
+        }
+    }
+
     fn new(title: String, items: Vec<Entry>) -> Self {
         let selected = items
             .iter()
@@ -235,6 +287,12 @@ fn activate(pages: &mut Vec<Page>, index: usize) -> Option<u32> {
 pub fn show(m: &Mpv, title: &str, entries: Vec<Entry>) -> Result<u32, String> {
     show_sized(m, title, entries, false, None, None, None)
 }
+mod about_card;
+pub fn about(m: &Mpv, text: &str) -> Result<u32, String> {
+    let mut entry = Entry::action(0, text.to_owned());
+    entry.enabled = false;
+    show_information(m, "Acerca de", vec![entry])
+}
 pub fn show_information(m: &Mpv, title: &str, entries: Vec<Entry>) -> Result<u32, String> {
     show_sized(m, title, entries, true, None, None, None)
 }
@@ -363,6 +421,8 @@ fn show_sized(
     if entries.is_empty() {
         return Ok(0);
     }
+    let about_text = (wide && title == "Acerca de").then(|| entries[0].label.clone());
+    let mut about_size = None;
     let source = m.get("path");
     let tracks = track_identity(m);
     let selected_subtitle = m.get("sid");
@@ -428,7 +488,28 @@ fn show_sized(
     #[cfg(test)]
     let mut revision = 0u64;
     let mut mouse_down = false;
+    let mut pressed = None;
+    // Reserve caption space once per popup, without modifying playback or authored subtitle positions.
+    let caption_edge = if !disc
+        && live.is_none()
+        && selected_subtitle
+            .as_deref()
+            .is_some_and(|s| s.parse::<u32>().is_ok())
+        && m.get("sub-visibility").as_deref() != Some("no")
+    {
+        let number = |key: &str, default: f64| {
+            m.get(key)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+        };
+        let bottom = number("sub-pos", 100.).min(if xr { 66. } else { 100. });
+        Some((bottom - 16. * number("sub-scale", 1.).clamp(1., 3.)).clamp(34., 90.) / 100.)
+    } else {
+        None
+    };
     let mut slider_drag: Option<usize> = None;
+    let mut last_validation = std::time::Instant::now();
     #[cfg(test)]
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     loop {
@@ -490,6 +571,39 @@ fn show_sized(
                 view.height - Layout::transport_height(view.height, theatre)
             };
             g.fit_remote(view.width, available, page.items.len());
+        }
+        if let Some(edge) = caption_edge {
+            let safe = (view.height as f64 * edge) as i32;
+            g.visible = g
+                .visible
+                .min(((safe - g.header - 8) / g.row).max(1) as usize);
+            g.rect.h = g.header + g.visible as i32 * g.row + 8;
+            g.rect.y = g.rect.y.min(safe - g.rect.h).max(0);
+        }
+        if let Some(text) = about_text.as_deref() {
+            let size = (g.rect.w, g.font);
+            if about_size != Some(size) {
+                page.items = about_card::rows(text, g.rect.w, g.font)?;
+                about_size = Some(size);
+                dirty = true;
+            }
+            // The first pass has a single placeholder. Recompute the available
+            // rows from the viewport, retaining room for captions.
+            let mut capacity =
+                geometry(view.width, view.height, page.items.len(), true, xr, theatre)?.visible;
+            let bottom = if xr {
+                view.height
+            } else {
+                view.height - Layout::transport_height(view.height, theatre)
+            };
+            let limit = caption_edge.map_or(bottom, |edge| {
+                bottom.min((view.height as f64 * edge) as i32)
+            });
+            capacity = capacity.min(((limit - g.header - 8) / g.row).max(1) as usize);
+            g.visible = capacity;
+            g.rect.h = g.header + g.row * capacity as i32 + 8;
+            g.rect.x = (view.width - g.rect.w) / 2;
+            g.rect.y = ((limit - g.rect.h) / 2).max(0);
         }
         let back_width = (g.rect.w / 4).clamp(58, 144);
         if let Some(selected) = page.selected
@@ -580,6 +694,10 @@ fn show_sized(
                 .take(g.visible)
             {
                 let y = g.header + (index - page.offset) as i32 * g.row;
+                if about_text.is_some() {
+                    about_card::paint(c, item, g.rect.w, y, g.row);
+                    continue;
+                }
                 if let Some(slider) = item.slider {
                     let x = 25;
                     let width = g.rect.w - 50;
@@ -663,7 +781,12 @@ fn show_sized(
                         crate::controls::FOCUS,
                     );
                 }
-                let mut lines = item.label.split('\n');
+                let display = if item.literal {
+                    std::borrow::Cow::Borrowed(item.label.as_str())
+                } else {
+                    crate::i18n::tr(&item.label)
+                };
+                let mut lines = display.split('\n');
                 let label = lines
                     .next()
                     .unwrap_or_default()
@@ -759,7 +882,7 @@ fn show_sized(
                     g.rect.w - 30
                 };
                 if !pad {
-                    c.menu_label(
+                    c.literal_menu_label(
                         text_x,
                         y,
                         (text_end - text_x).max(1),
@@ -771,7 +894,7 @@ fn show_sized(
                         &label.chars().take(160).collect::<String>(),
                     );
                     if let Some(second) = second {
-                        c.secondary_text(
+                        c.literal_secondary_text(
                             text_x,
                             y + g.row / 2,
                             (text_end - text_x - 2).max(1),
@@ -901,27 +1024,37 @@ fn show_sized(
                 m.set("user-data/enigmax-popup-state",&serde_json::json!({"revision":revision,"client":name,"w":w,"h":h,"logical_w":view.width,"logical_h":view.height,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
             }
         }
-        if m.get("path") != source
-            || (!disc
-                && (track_identity(m) != tracks
-                    || (live.is_some() && m.get("sid") != selected_subtitle)))
-        {
-            return Ok(0);
-        }
-        let Some(args) = (match input.next() {
+        let args = match input.next() {
             Ok(v) => v,
             Err(_) => return Ok(0),
-        }) else {
+        };
+        let event = args
+            .as_ref()
+            .filter(|a| a.first().map(String::as_str) == Some("popup-input"));
+        let kind = event
+            .and_then(|a| a.get(1))
+            .map(String::as_str)
+            .unwrap_or_default();
+        // Validate after waiting, before dispatch. A track can disappear while
+        // the input client sleeps. Hover alone must not parse all tracks per pixel.
+        let passive = kind.is_empty() || (kind == "move" && slider_drag.is_none());
+        if !passive || last_validation.elapsed() >= std::time::Duration::from_millis(200) {
+            if m.get("path") != source
+                || (!disc
+                    && (track_identity(m) != tracks
+                        || (live.is_some() && m.get("sid") != selected_subtitle)))
+            {
+                return Ok(0);
+            }
+            last_validation = std::time::Instant::now();
+        }
+        let Some(args) = event else {
             continue;
         };
-        if args.first().map(String::as_str) != Some("popup-input") {
-            continue;
-        }
-        let kind = args.get(1).map(String::as_str).unwrap_or_default();
         if disc && matches!(kind, "disc-state" | "resize") {
             let active = crate::disc_menu::menu_active(m);
             if pages[0].items.first().is_some_and(|e| e.enabled != active) {
-                pages[0].items = crate::disc_menu::remote_entries(active);
+                pages[0].items = crate::disc_menu::entries_for(m, active);
                 pages[0].selected = pages[0]
                     .items
                     .iter()
@@ -933,6 +1066,11 @@ fn show_sized(
             if kind == "disc-state" {
                 continue;
             }
+        }
+        if !matches!(kind, "move" | "up") {
+            pressed = None;
+            mouse_down = false;
+            slider_drag = None;
         }
         if kind == "move" {
             crate::controls::Controls::cursor(
@@ -1039,6 +1177,14 @@ fn show_sized(
         }
         let page = pages.last_mut().ok_or("Menú vacío")?;
         if matches!(kind, "enter" | "right") {
+            if kind == "right"
+                && page
+                    .selected
+                    .and_then(|i| page.items.get(i))
+                    .is_none_or(|item| item.children.is_empty())
+            {
+                continue;
+            }
             if live.is_some()
                 && page
                     .selected
@@ -1056,56 +1202,37 @@ fn show_sized(
             dirty = true;
             continue;
         }
-        if matches!(kind, "previous" | "next") {
+        if matches!(
+            kind,
+            "previous" | "next" | "home" | "end" | "pageup" | "pagedown"
+        ) {
             pad_hover = None;
-            let reverse = kind == "previous";
-            let n = page.items.len();
-            let mut index = page.selected.unwrap_or(if reverse { 0 } else { n - 1 });
-            for _ in 0..n {
-                index = if reverse {
-                    (index + n - 1) % n
-                } else {
-                    (index + 1) % n
-                };
-                if page.items[index].enabled {
-                    break;
-                }
-            }
-            page.selected = Some(index);
-            page.offset = page.offset.min(index);
-            if index >= page.offset + g.visible {
-                page.offset = index + 1 - g.visible;
-            }
+            page.navigate(kind, g.visible);
             dirty = true;
             continue;
         }
-        // A wheel event without pointer coordinates scrolls the list only.
-        let origin;
-        let body = if let Some(value) = args.get(2).filter(|v| !v.is_empty()) {
-            value.as_str()
-        } else if matches!(kind, "wheelup" | "wheeldown") {
-            origin = format!("{w}|{h}|-1|-1");
-            &origin
+        let payload = args.get(2).map(String::as_str).unwrap_or_default();
+        let fallback;
+        let body = if payload.is_empty() && matches!(kind, "wheelup" | "wheeldown") {
+            fallback = format!("{w}|{h}|-1|-1");
+            &fallback
         } else {
-            continue;
+            payload
         };
-        let values = body
-            .split('|')
-            .take(4)
-            .map(|s| s.parse::<f64>().ok().filter(|n| n.is_finite()))
-            .collect::<Option<Vec<_>>>();
-        let Some(values) = values.filter(|a| a.len() == 4) else {
-            continue;
-        };
-        let Some(new_view) = Viewport::new(values[0] as i32, values[1] as i32, mode) else {
+        let Some((new_view, values)) = pointer_payload(body, mode) else {
+            if kind == "up" {
+                mouse_down = false;
+                pressed = None;
+                slider_drag = None;
+            }
             continue;
         };
         if (w, h) != (new_view.width, new_view.height) {
             w = new_view.width;
             h = new_view.height;
-            if kind == "down" {
-                mouse_down = true;
-            }
+            pressed = None;
+            slider_drag = None;
+            mouse_down = false;
             dirty = true;
             continue;
         }
@@ -1200,14 +1327,47 @@ fn show_sized(
                 dirty = true;
             }
         }
-        if kind == "move" && page.selected != index {
-            page.selected = index;
-            dirty = true;
+        if kind == "move" {
+            let focus = index.filter(|i| page.items[*i].enabled);
+            if page.selected != focus {
+                page.selected = focus;
+                dirty = true;
+            }
         }
-        if kind == "down" {
-            mouse_down = true;
-        }
-        if kind == "up" && mouse_down {
+        if matches!(kind, "down" | "up") {
+            let inside = point.is_some_and(|(x, y)| g.rect.contains(x, y));
+            let back = inside
+                && point.is_some_and(|(x, y)| {
+                    y < (g.rect.y + g.header) as f64 && x < (g.rect.x + back_width) as f64
+                });
+            let toolbar = if !inside && !xr {
+                toolbar_layout(m, w, h).and_then(|l| l.hit(mode, values[2], values[3]))
+            } else {
+                None
+            };
+            let row = index.map(|i| {
+                let item = &page.items[i];
+                let slot = item.controls.and_then(|_| {
+                    let (x, y) = point?;
+                    (0..3).find(|slot| {
+                        g.button(item.id, *slot).contains(
+                            x - g.rect.x as f64,
+                            y - (g.rect.y + g.header + (i - page.offset) as i32 * g.row) as f64,
+                        )
+                    })
+                });
+                (i, item.id, item.enabled, slot)
+            });
+            let target = (depth, g.rect, page.offset, inside, back, row, toolbar);
+            if kind == "down" {
+                pressed = Some(target);
+                mouse_down = true;
+                continue;
+            }
+            if !mouse_down || pressed.take() != Some(target) {
+                mouse_down = false;
+                continue;
+            }
             mouse_down = false;
             if let Some(index) = index {
                 let inline = pages
@@ -1283,15 +1443,34 @@ fn show_sized(
         }
     }
 }
+fn pointer_payload(body: &str, mode: Projection) -> Option<(Viewport, [f64; 4])> {
+    let mut fields = body.split('|');
+    let mut values = [0.; 4];
+    for v in &mut values {
+        *v = fields
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())?;
+    }
+    let view = Viewport::new(values[0] as i32, values[1] as i32, mode)?;
+    Some((view, values))
+}
 fn toolbar_layout(m: &Mpv, w: i32, h: i32) -> Option<Layout> {
-    Layout::presentation(
+    let mut layout = Layout::presentation(
         w,
         h,
         m.user_data("user-data/enigmax-disc-session").as_deref() == Some("yes"),
         m.user_data("user-data/enigmax-large-controls").as_deref() == Some("yes"),
         xr_active(m),
         projection(m),
-    )
+    )?;
+    layout.authored_captions = layout.xr.is_some()
+        && matches!(
+            m.get("current-tracks/sub/codec").as_deref(),
+            Some("ass" | "ssa")
+        );
+    Some(layout)
 }
 fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
     m.get("track-list")
@@ -1309,6 +1488,110 @@ fn track_identity(m: &Mpv) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_keys_are_monotonic_even_when_pages_overlap() {
+        for n in 1..=35 {
+            for visible in 1..=14 {
+                let mut p = Page::new(
+                    String::new(),
+                    (0..n)
+                        .map(|id| {
+                            let mut e = Entry::action(id, "".into());
+                            e.enabled = id % 4 != 2;
+                            e
+                        })
+                        .collect(),
+                );
+                for old in 0..p.items.len() {
+                    if !p.items[old].enabled {
+                        continue;
+                    }
+                    for key in ["pageup", "pagedown"] {
+                        p.selected = Some(old);
+                        p.offset = old
+                            .saturating_sub(visible / 2)
+                            .min(p.items.len().saturating_sub(visible));
+                        p.navigate(key, visible);
+                        if let Some(new) = p.selected {
+                            assert!(p.items[new].enabled);
+                            assert!(if key == "pageup" {
+                                new <= old
+                            } else {
+                                new >= old
+                            });
+                            assert!((p.offset..p.offset + visible).contains(&new));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn malformed_pointer_events_cannot_address_a_row() {
+        for bad in [
+            "",
+            "|",
+            "640|360|1",
+            "640|360|NaN|2",
+            "640|360|1|inf",
+            "-640|360|0|0",
+            "640|999999|0|3",
+        ] {
+            assert!(pointer_payload(bad, Projection::Mono).is_none());
+        }
+        assert!(pointer_payload("640|360|-1|-1|0|1", Projection::Sbs).is_some());
+    }
+    #[test]
+    fn read_only_pages_move_by_line_and_page_without_selecting() {
+        let mut p = Page::new(
+            String::new(),
+            (0..40)
+                .map(|id| {
+                    let mut e = Entry::action(id, "".into());
+                    e.enabled = false;
+                    e
+                })
+                .collect(),
+        );
+        for (key, offset) in [
+            ("next", 1),
+            ("next", 2),
+            ("previous", 1),
+            ("pagedown", 7),
+            ("end", 34),
+            ("next", 34),
+            ("pageup", 28),
+            ("home", 0),
+            ("previous", 0),
+        ] {
+            p.navigate(key, 6);
+            assert_eq!((p.selected, p.offset), (None, offset));
+        }
+    }
+    #[test]
+    fn keyboard_after_scroll_stays_in_visible_enabled_rows() {
+        let mut p = Page::new(
+            String::new(),
+            (0..260)
+                .map(|id| {
+                    let mut e = Entry::action(id, "".into());
+                    e.enabled = id % 3 != 0;
+                    e
+                })
+                .collect(),
+        );
+        for offset in 0..=254 {
+            for key in ["previous", "next"] {
+                p.offset = offset;
+                p.selected = None;
+                p.navigate(key, 6);
+                let found = p.selected.unwrap();
+                assert!(p.items[found].enabled && (offset..offset + 6).contains(&found));
+                assert_eq!(p.offset, offset);
+            }
+        }
+    }
+
     #[test]
     fn menu_bounds_and_targets_across_screens_and_projections() {
         let mut cases = 0;
@@ -1733,6 +2016,97 @@ mod tests {
             }
             assert!(Instant::now() < until, "Message timeout: {wanted}");
         }
+    }
+    #[test]
+    #[ignore = "Uses a generated OU fixture and a real GPU window"]
+    fn about_ou_scrolls_to_contact_and_closes_without_resuming() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dest = std::path::PathBuf::from(std::env::var_os("ENIGMAX_VISUAL_DIR").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+        configure(&m, true, root).unwrap();
+        m.option("pause", "yes").unwrap();
+        m.option("geometry", "1113x625").unwrap();
+        m.init().unwrap();
+        wait_message(&mut m, "controls-ready");
+        let mut state = State::new(temp.path(), true);
+        state.prefs.layout = StereoLayout::HalfOu;
+        state.prefs.output = Output::Original;
+        player::load(
+            &m,
+            &mut state,
+            dest.join("vertical.mkv").to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(12);
+        while m.wait(0.02).id != 8 {
+            assert!(Instant::now() < until);
+        }
+        state.pending_load = false;
+        player::apply(&m, &mut state).unwrap();
+        state.ux.xr = true;
+        state.ux.configure(&m).unwrap();
+        let mut controls = Controls::default();
+        controls.ready();
+        controls.sync(&m, &state).unwrap();
+        assert_eq!(projection(&m), Projection::Ou);
+        let script = temp.path().join("about.lua");
+        std::fs::write(
+            &script,
+            r#"
+local mp=require 'mp'
+local json=require 'mp.utils'
+local done=false
+mp.observe_property('user-data/enigmax-popup-state','native',function(_,v)
+ if not v or v=='' or done then return end
+ local s=json.parse_json(v)
+ if s.offset+s.visible<#s.labels then
+  mp.commandv('script-message-to',s.client,'popup-input','end')
+  return
+ end
+ done=true
+ mp.set_property('user-data/about-end',s.labels[#s.labels])
+ mp.add_timeout(0.25,function()
+   mp.commandv('screenshot-to-file',mp.get_property_native('user-data/about-output'),'window')
+   mp.commandv('script-message-to',s.client,'popup-input','back')
+ end)
+end)
+mp.commandv('script-message','about-ready')
+"#,
+        )
+        .unwrap();
+        m.set(
+            "user-data/about-output",
+            dest.join("about-ou.png").to_str().unwrap(),
+        )
+        .unwrap();
+        m.command(&["load-script", script.to_str().unwrap()])
+            .unwrap();
+        wait_message(&mut m, "about-ready");
+        let before = m.get("time-pos");
+        assert_eq!(
+            about(
+                &m,
+                &crate::about_text(
+                    &m.get("mpv-version").unwrap(),
+                    &m.get("ffmpeg-version").unwrap()
+                )
+            )
+            .unwrap(),
+            0
+        );
+        assert!(
+            m.user_data("user-data/about-end")
+                .unwrap()
+                .ends_with("gmail.com")
+        );
+        assert_eq!(before, m.get("time-pos"));
+        assert_eq!(m.get("pause").as_deref(), Some("yes"));
+        assert_eq!(
+            m.user_data("user-data/enigmax-popup-state").as_deref(),
+            Some("")
+        );
     }
     #[test]
     fn xr_pages_replace_transport_at_the_center_of_each_eye() {

@@ -8,6 +8,7 @@
 #include <string.h>
 typedef struct {DWORD alias;double hz;} Mode;
 static Mode available[16];static unsigned total;
+static int restore_errors;
 static double active=60;static int switches,query_error,buffer_retry,wrong_size;
 static BOOL fake_IsWindow(HWND w){return w!=NULL;}
 static HMONITOR fake_MonitorFromWindow(HWND w,DWORD flags){(void)w;(void)flags;return (HMONITOR)1;}
@@ -19,6 +20,7 @@ static BOOL fake_EnumDisplaySettingsExW(LPCWSTR device,DWORD index,DEVMODEW *m,D
 }
 static LONG fake_ChangeDisplaySettingsExW(LPCWSTR device,DEVMODEW *m,HWND hwnd,DWORD flags,LPVOID data){
  (void)device;(void)hwnd;(void)data;
+ if(restore_errors && !(flags&CDS_TEST) && m->dmDisplayFrequency==60){restore_errors--;return DISP_CHANGE_FAILED;}
  for(unsigned i=0;i<total;i++)if(available[i].alias==m->dmDisplayFrequency){if(!(flags&CDS_TEST)){active=available[i].hz;switches++;}return DISP_CHANGE_SUCCESSFUL;}
  return DISP_CHANGE_BADMODE;
 }
@@ -60,5 +62,9 @@ int main(void){
  assert(cine_display_update(d,1,1,25)==2);assert(active==50);
  assert(cine_display_update(d,1,0,25)==0);assert(active==60);cine_display_destroy(d);
  setup();add(24,24);add(75,75);d=cine_display_create();assert(cine_display_update(d,1,1,24)==2);active=75;cine_display_destroy(d);assert(active==75);
+ setup();add(24,24);d=cine_display_create();assert(cine_display_update(d,1,1,24)==2);
+ restore_errors=1;assert(cine_display_update(d,1,0,24)==0);assert(active==60 && !restore_errors);cine_display_destroy(d);
+ setup();add(24,24);d=cine_display_create();assert(cine_display_update(d,1,1,24)==2);
+ restore_errors=3;assert(cine_display_update(d,1,0,24)==-5);assert(active==24 && restore_errors==1);cine_display_destroy(d);
  puts("Refresh policy: 24 vs 23.976, 25, exact multiples, rollback, unavailable CCD, retry, invalid input, live changes and external override: OK");return 0;
 }

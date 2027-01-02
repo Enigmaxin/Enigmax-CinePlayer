@@ -1,13 +1,13 @@
 {
   "format": 1,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "dependencies": {
     "name": "Enigmax-CinePlayer-Dependency-Sources-1.3.0.zip",
     "local_equivalent": "Enigmax-CinePlayer-Dependency-Sources-1.3.0.zip",
     "sha256": "37bed0f0a1595346d6b174bdc272e59bcce2a056c2a8a92bbb9e1aea3c3d7ffb",
     "size": 1385120098,
     "url": "https://github.com/Enigmaxin/Enigmax-CinePlayer/releases/download/v1.3.0/Enigmax-CinePlayer-Dependency-Sources-1.3.0.zip",
-    "upload_required": true
+    "upload_required": false
   },
   "java_sources": {
     "name": "Enigmax-CinePlayer-Java-Sources-1.0.8.zip",
