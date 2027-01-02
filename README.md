@@ -1,4 +1,6 @@
-# Enigmax CinePlayer 1.4.0 — Windows 11 x64
+# Enigmax CinePlayer 1.4.1 — Windows 11 x64
+
+La versión 1.4.1 corrige el solapamiento de Recientes con los botones de inicio y reorganiza Información del programa.
 
 ## Abrir discos y vídeo espacial
 
@@ -59,7 +61,7 @@ Extrae el ZIP completo en una carpeta con permiso de escritura. Abre EnigmaxCine
 - En Configuración → Presentación de controles, TV / VR amplía los botones y el cursor estéreo, deja margen en pantallas amplias y prolonga la visibilidad a cuatro segundos. Estándar restaura tamaño normal, cursor estéreo y ocultación tras 0,45 s. También puedes combinar tamaño y visibilidad. Elegir un tiempo desactiva la visibilidad permanente. Para cambiar atajos, abre Ayuda (F1) → Controles y mando.
 - Información de reproducción presenta las métricas disponibles mientras está abierto. Copiar diagnóstico excluye el nombre y la ruta de la película. Detalles técnicos muestra la información de las pistas.
 
-Consulta VERIFICACION_1.4.0.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
+Consulta VERIFICACION_1.4.1.md en el paquete de fuentes para conocer los ensayos y límites de la entrega.
 
 ## Acceso rápido al menú del disco
 
@@ -107,17 +109,17 @@ esa validación para futuras actualizaciones. No copies únicamente el EXE.
 ### Cómo actualizar desde 1.0.7 o anteriores
 
 1. Cierra CinePlayer.
-2. Descarga el **ZIP portátil completo** de 1.4.0 desde la release oficial.
+2. Descarga el **ZIP portátil completo** de 1.4.1 desde la release oficial.
 3. Descomprímelo **sobre la carpeta actual del reproductor** y acepta reemplazar
    los archivos del programa. No borres esa carpeta ni su subcarpeta `config`.
-4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.4.0**.
+4. Ejecuta `EnigmaxCinePlayer.exe` y comprueba la versión **1.4.1**.
 
 El ZIP no contiene `config`, por lo que conserva los ajustes y el historial al
 extraerse sobre la carpeta existente. No requiere instalar Java en Windows.
 Esta primera actualización es manual; el actualizador de 1.0.8 ya admite el
 paquete ampliado para las siguientes versiones.
 
-Los resultados actuales se documentan en VERIFICACION_1.4.0.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
+Los resultados actuales se documentan en VERIFICACION_1.4.1.md. La incorporación de navegación en 1.0.8 se documenta en VERIFICACION_1.0.8.md.
 
 ## HDR, sonido y subtítulos
 

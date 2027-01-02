@@ -92,6 +92,54 @@ impl Canvas {
         }
         size[0]
     }
+    #[cfg(test)]
+    pub(crate) fn capture_home(m: &Mpv, file: &std::path::Path) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PrintWindow(window: Handle, dc: Handle, flags: u32) -> i32;
+        }
+        let window = m.get("window-id").unwrap().parse::<usize>().unwrap();
+        let width = m.get("osd-width").unwrap().parse().unwrap();
+        let height = m.get("osd-height").unwrap().parse().unwrap();
+        let mut canvas = Self::with_font(width, height, 14).unwrap();
+        assert_ne!(unsafe { PrintWindow(window as Handle, canvas.dc, 3) }, 0);
+        let mut buffer = Vec::new();
+        buffer.extend(width.to_le_bytes());
+        buffer.extend(height.to_le_bytes());
+        buffer.extend_from_slice(canvas.pixels());
+        std::fs::write(file, buffer).unwrap();
+    }
+    pub(crate) fn headline(&self, area: Rect, text: &str) {
+        let face: Vec<_> = "Segoe UI".encode_utf16().chain(Some(0)).collect();
+        let font = unsafe {
+            CreateFontW(
+                -(area.h * 2 / 3).clamp(14, 36),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                face.as_ptr(),
+            )
+        };
+        if font.is_null() {
+            self.ice_text(area, text);
+            return;
+        }
+        let old = unsafe { SelectObject(self.dc, font) };
+        self.draw_line(area, text, 0, LineStyle::Label);
+        unsafe {
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+        }
+    }
     pub(crate) fn ice_text(&self, area: Rect, text: &str) {
         let old = unsafe { SetTextColor(self.dc, 0x00ffda95) };
         self.draw_line(area, text, 0, LineStyle::Label);

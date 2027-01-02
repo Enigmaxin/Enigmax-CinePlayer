@@ -1,5 +1,4 @@
 use super::{Canvas, Entry, Rect};
-use crate::controls::ICE;
 
 pub(super) fn rows(text: &str, width: i32, font: i32) -> Result<Vec<Entry>, String> {
     let ruler = Canvas::with_font(1, 1, font)?;
@@ -21,6 +20,12 @@ pub(super) fn rows(text: &str, width: i32, font: i32) -> Result<Vec<Entry>, Stri
                     }
                 }
             }
+            if field == 6
+                && let Some(at) = rest.find("? ")
+                && at + 1 < end
+            {
+                end = at + 1;
+            }
             let mut row = Entry::action(field as u32, rest[..end].to_owned());
             row.enabled = false;
             row.emphasized = rest.len() == line.len();
@@ -36,70 +41,53 @@ pub(super) fn rows(text: &str, width: i32, font: i32) -> Result<Vec<Entry>, Stri
 
 pub(super) fn paint(c: &mut Canvas, item: &Entry, width: i32, y: i32, h: i32) {
     let field = item.id;
-    let r = Rect {
-        x: 12,
-        y,
-        w: width - 24,
-        h,
-    };
     let label = Rect {
-        x: 30,
+        x: 28,
         y,
         w: width - 56,
         h,
     };
+    if item.emphasized && matches!(field, 4 | 6) {
+        c.color_rect(
+            Rect {
+                x: 28,
+                y,
+                w: width - 56,
+                h: 1,
+            },
+            [66, 47, 32, 255],
+        );
+    }
+    let text = item.label.trim();
     match field {
         0 => {
-            c.rounded(r, 7, [89, 55, 26, 255]);
-            if item.emphasized {
-                for i in 0..6 {
-                    c.color_rect(
-                        Rect {
-                            x: 18 + i,
-                            y: y + h / 2 - 6 + i,
-                            w: 1,
-                            h: 12 - i * 2,
-                        },
-                        ICE,
-                    );
-                }
-            }
             let v = cineplayer_core::APP_VERSION;
             let chip = c.text_width(v) + 24;
-            if let Some(name) = item.label.strip_suffix(v)
-                && width > c.text_width(name) + chip + 68
+            if let Some(name) = text.strip_suffix(v)
+                && label.w > c.text_width(name) + chip + 18
             {
-                c.ice_text(label, name);
+                c.headline(
+                    Rect {
+                        w: label.w - chip - 12,
+                        ..label
+                    },
+                    name.trim_end(),
+                );
                 let pill = Rect {
-                    x: width - 20 - chip,
-                    y: y + 2,
+                    x: width - 28 - chip,
+                    y: y + h / 8,
                     w: chip,
-                    h: h - 4,
+                    h: h - h / 4,
                 };
-                c.rounded(pill, h / 3, [132, 84, 38, 255]);
+                c.rounded(pill, 6, [82, 52, 29, 255]);
                 c.centered(pill, v);
             } else {
-                c.ice_text(label, &item.label);
+                c.headline(label, text);
             }
         }
-        3 | 7 => {
-            c.rounded(r, 5, [56, 35, 19, 255]);
-            c.ice_text(label, &item.label);
-        }
-        4 | 5 => {
-            c.color_rect(
-                Rect {
-                    x: 18,
-                    y: y + 2,
-                    w: 2,
-                    h: h - 4,
-                },
-                ICE,
-            );
-            c.secondary_text(label.x, y, label.w, h, &item.label);
-        }
-        2 => c.secondary_text(label.x, y, label.w, h, &item.label),
-        _ => c.text_clipped(label.x, y, label.w, h, &item.label),
+        3 | 7 => c.ice_text(label, text),
+        2 | 4 | 5 => c.literal_secondary_text(label.x, y, label.w, h, text),
+        _ => c.text_clipped(label.x, y, label.w, h, text),
     }
 }
 

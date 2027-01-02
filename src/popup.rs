@@ -77,12 +77,19 @@ pub(crate) fn needs_eye_projection(projection: Projection) -> bool {
         Projection::Sbs | Projection::Ou | Projection::FramePack
     )
 }
-struct Guard<'a>(&'a Mpv, bool);
+struct Guard<'a>(&'a Mpv, bool, bool);
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
         let _ = self.0.set("user-data/enigmax-popup-state", "");
         for id in [59, 60] {
             let _ = self.0.command(&["overlay-remove", &id.to_string()]);
+        }
+        if self.2 {
+            // The main event loop owns the home screen and rechecks idle-active
+            // before drawing it, including after a cancelled or failed popup.
+            let _ = self
+                .0
+                .command(&["script-message-to", &self.0.name(), "idle-draw"]);
         }
         if self.1 {
             let _ = self
@@ -288,6 +295,8 @@ pub fn show(m: &Mpv, title: &str, entries: Vec<Entry>) -> Result<u32, String> {
     show_sized(m, title, entries, false, None, None, None)
 }
 mod about_card;
+#[cfg(test)]
+thread_local! {static HOME_CAPTURE:std::cell::Cell<Option<std::path::PathBuf>>=const{std::cell::Cell::new(None)};}
 pub fn about(m: &Mpv, text: &str) -> Result<u32, String> {
     let mut entry = Entry::action(0, text.to_owned());
     entry.enabled = false;
@@ -429,7 +438,12 @@ fn show_sized(
     let mut input = m.popup_client()?;
     let name = input.name();
     let xr = xr_active(m);
-    let _guard = Guard(m, xr);
+    let home = m.get("idle-active").as_deref() == Some("yes");
+    let _guard = Guard(m, xr, home);
+    if home {
+        // The home buttons use a higher overlay ID than both popup planes.
+        m.command(&["overlay-remove", "63"])?;
+    }
     if xr {
         // Remove only the transport planes, preserving playback and subtitle placement.
         for id in ["61", "62"] {
@@ -454,7 +468,11 @@ fn show_sized(
         activate(&mut pages, index);
     }
     let (mut w, mut h) = dimensions(m);
-    let mode = projection(m);
+    let mode = if home {
+        Projection::Mono
+    } else {
+        projection(m)
+    };
     let opener = anchor.or_else(|| {
         toolbar_layout(m, w, h).and_then(|l| {
             l.hit(
@@ -580,18 +598,27 @@ fn show_sized(
             g.rect.h = g.header + g.visible as i32 * g.row + 8;
             g.rect.y = g.rect.y.min(safe - g.rect.h).max(0);
         }
+        if home && wide && live.is_none() {
+            g.visible = page
+                .items
+                .len()
+                .min(((view.height - g.header - 24) / g.row).max(1) as usize);
+            g.rect.h = g.header + g.visible as i32 * g.row + 8;
+            g.rect.x = (view.width - g.rect.w) / 2;
+            g.rect.y = ((view.height - g.rect.h) / 2).max(0);
+        }
         if let Some(text) = about_text.as_deref() {
+            g.rect.w = g.rect.w.min((g.font * 40).max(400));
+            g.font = g.font.min((g.rect.w / 23).max(13));
+            g.row = (g.font * 2).max(24).min(g.row + 10);
+
             let size = (g.rect.w, g.font);
             if about_size != Some(size) {
                 page.items = about_card::rows(text, g.rect.w, g.font)?;
                 about_size = Some(size);
                 dirty = true;
             }
-            // The first pass has a single placeholder. Recompute the available
-            // rows from the viewport, retaining room for captions.
-            let mut capacity =
-                geometry(view.width, view.height, page.items.len(), true, xr, theatre)?.visible;
-            let bottom = if xr {
+            let bottom = if home || xr {
                 view.height
             } else {
                 view.height - Layout::transport_height(view.height, theatre)
@@ -599,9 +626,14 @@ fn show_sized(
             let limit = caption_edge.map_or(bottom, |edge| {
                 bottom.min((view.height as f64 * edge) as i32)
             });
-            capacity = capacity.min(((limit - g.header - 8) / g.row).max(1) as usize);
-            g.visible = capacity;
-            g.rect.h = g.header + g.row * capacity as i32 + 8;
+            let room = (limit - g.header - 20).max(1);
+            // Keep the entire card visible whenever the type still fits.
+            g.row = g
+                .row
+                .min((room / page.items.len() as i32).max(g.font + 6))
+                .min((view.height - g.header - 8).max(1));
+            g.visible = page.items.len().min((room / g.row).max(1) as usize);
+            g.rect.h = g.header + g.row * g.visible as i32 + 8;
             g.rect.x = (view.width - g.rect.w) / 2;
             g.rect.y = ((limit - g.rect.h) / 2).max(0);
         }
@@ -650,7 +682,13 @@ fn show_sized(
                     &crate::i18n::tr("‹  Volver"),
                 );
             }
-            let left = if can_back { back_width + 8 } else { 14 };
+            let left = if can_back {
+                back_width + 8
+            } else if about_text.is_some() {
+                28
+            } else {
+                14
+            };
             c.menu_label(
                 left,
                 2,
@@ -1020,6 +1058,10 @@ fn show_sized(
             dirty = false;
             #[cfg(test)]
             {
+                if home && let Some(file) = HOME_CAPTURE.take() {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    Canvas::capture_home(m, &file);
+                }
                 revision += 1;
                 m.set("user-data/enigmax-popup-state",&serde_json::json!({"revision":revision,"client":name,"w":w,"h":h,"logical_w":view.width,"logical_h":view.height,"mode":mode.code(),"x":g.rect.x,"y":g.rect.y,"width":g.rect.w,"height":g.rect.h,"header":g.header,"row":g.row,"visible":g.visible,"offset":page.offset,"depth":depth,"selected":page.selected,"ids":page.items.iter().map(|e|e.id).collect::<Vec<_>>(),"labels":page.items.iter().map(|e|&e.label).collect::<Vec<_>>(),"enabled":page.items.iter().map(|e|e.enabled).collect::<Vec<_>>(),"checked":page.items.iter().map(|e|e.checked).collect::<Vec<_>>(),"controls":page.items.iter().map(|e|e.controls).collect::<Vec<_>>(),"sliders":page.items.iter().map(|e|e.slider.map(|s|[s.first,s.steps,s.index])).collect::<Vec<_>>()}).to_string())?;
             }
@@ -2015,6 +2057,110 @@ mod tests {
                 }
             }
             assert!(Instant::now() < until, "Message timeout: {wanted}");
+        }
+    }
+    #[test]
+    #[ignore = "Captures the idle GPU window to ENIGMAX_VISUAL_DIR"]
+    fn home_recents_and_about_restore_the_idle_screen() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dest = std::path::PathBuf::from(std::env::var_os("ENIGMAX_VISUAL_DIR").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let driver = temp.path().join("home.lua");
+        std::fs::write(
+            &driver,
+            r#"
+local mp=require 'mp'
+local json=require 'mp.utils'
+local busy=false
+mp.observe_property('user-data/enigmax-popup-state','native',function(_,v)
+ if not v or v=='' or busy then return end
+ local s=json.parse_json(v)
+ busy=true
+ mp.set_property('user-data/home-count',tostring(#s.labels))
+ mp.add_timeout(.25,function()
+
+   mp.commandv('script-message-to',s.client,'popup-input','close')
+   busy=false
+ end)
+end)
+mp.commandv('script-message','home-ready')
+"#,
+        )
+        .unwrap();
+        for size in ["640x360", "960x540", "1280x720"] {
+            let mut m = Mpv::new(&root.join("libmpv-2.dll")).unwrap();
+            configure(&m, true, root).unwrap();
+            m.option("geometry", size).unwrap();
+            m.init().unwrap();
+            wait_message(&mut m, "controls-ready");
+            m.command(&["load-script", driver.to_str().unwrap()])
+                .unwrap();
+            wait_message(&mut m, "home-ready");
+            let mut controls = Controls::default();
+            let rows:Vec<_>=(0..16).map(|id|serde_json::json!({"path":temp.path().join(format!("test{id}.mkv")),"title":format!("Cine · Película {id}")})).collect();
+            std::fs::create_dir_all(temp.path().join("config")).unwrap();
+            std::fs::write(
+                temp.path().join("config/experience.json"),
+                serde_json::json!({"version":1,"recent":rows}).to_string(),
+            )
+            .unwrap();
+            let mut state = State::new(temp.path(), true);
+            controls.ready();
+            assert_eq!(m.get("idle-active").as_deref(), Some("yes"));
+            let capture = |name: &str| dest.join(format!("{size}-{name}.bgra"));
+            for step in ["before", "recent", "about", "after"] {
+                let file = capture(step);
+                if matches!(step, "before" | "after") {
+                    controls.idle_draw(&m, &state).unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    Canvas::capture_home(&m, &file);
+                } else {
+                    HOME_CAPTURE.set(Some(file.clone()));
+                    if step == "recent" {
+                        crate::ux::action(&m, &mut state, 8501).unwrap();
+                        assert_eq!(m.user_data("user-data/home-count").as_deref(), Some("18"));
+                    } else {
+                        assert_eq!(
+                            about(
+                                &m,
+                                &crate::about_text(
+                                    &m.get("mpv-version").unwrap(),
+                                    &m.get("ffmpeg-version").unwrap()
+                                )
+                            )
+                            .unwrap(),
+                            0
+                        );
+                    }
+                    wait_message(&mut m, "idle-draw");
+                    controls.idle_draw(&m, &state).unwrap();
+                }
+                assert!(file.is_file());
+            }
+            let start = std::fs::read(capture("before")).unwrap();
+            assert!(start == std::fs::read(capture("after")).unwrap());
+            let blue = |bytes: &[u8]| {
+                bytes[8..]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 145 && p[2] < 65 && (71..137).contains(&p[1]))
+                    .count()
+            };
+            assert!(blue(&start) > 500);
+            for panel in ["recent", "about"] {
+                let data = std::fs::read(capture(panel)).unwrap();
+                assert_eq!(blue(&data), 0, "Home button overlaps {panel}");
+                assert!(
+                    data[8..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|p| p[2] > 180)
+                        .count()
+                        > 150
+                );
+            }
         }
     }
     #[test]

@@ -1,4 +1,4 @@
-# Dependencias de Enigmax CinePlayer 1.4.0
+# Dependencias de Enigmax CinePlayer 1.4.1
 
 La ampliación de formatos de 1.4.0 usa davs2 (GPL-2.0 o posterior, 8 bits), uavs3d (BSD), SVT-JPEG-XS (BSD-2-Clause-Patent), XEVD (BSD-3-Clause) y Codec2 (LGPL-2.1 o posterior). Los textos correspondientes se incluyen en licencias. Para CD de audio se incluyen GNU libcdio 2.4.0 (GPL-3.0 o posterior) y libcdio-paranoia 10.2+2.0.2 (GPL-2.0 o posterior), bajo GPLv3, véase LICENSE.txt. La lectura SACD se compila en libavformat. No hay un proceso externo de conversión.
 
